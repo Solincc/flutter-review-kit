@@ -382,6 +382,200 @@ function detectControllerAllocInBuild({ filePath, lines, addedLines }) {
   return findings;
 }
 
+function detectApiLoopInBuild({ filePath, lines, addedLines }) {
+  const findings = [];
+  const buildRe = /\bWidget\s+build\s*\([^)]*\)\s*\{/;
+  const directApiCallRe =
+    /\b(?:ref\.read\([^)]+\)\.(?:fetch|load|get|post|query|request|refresh)\w*\s*\(|ref\.(?:invalidate|refresh)\s*\()/;
+  const callbackStartRe = /\b(?:onPressed|onTap|onLongPress|onChanged|onSubmitted|onRefresh|builder)\s*:/;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripStringsAndComments(lines[i]);
+    if (!buildRe.test(clean)) continue;
+    const openCol = clean.indexOf('{', clean.indexOf('build'));
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      const lineNo = k + 1;
+      if (!addedLines.has(lineNo)) continue;
+      const t = stripStringsAndComments(lines[k]);
+      if (!directApiCallRe.test(t) || hasInlineSuppression(lines, k, 'FLR-API-LOOP')) continue;
+
+      // Skip if inside an inline event callback like `onPressed: () { ref.invalidate(...); }`
+      const nearAbove = lines.slice(Math.max(i + 1, k - 4), k + 1).map(stripStringsAndComments).join('\n');
+      if (callbackStartRe.test(nearAbove)) continue;
+
+      findings.push({
+        severity: 'P0',
+        ruleId: 'FLR-API-LOOP',
+        file: filePath,
+        line: lineNo,
+        message: '在 Widget.build() 顶层直接触发接口请求或 ref.invalidate/refresh，极易导致重复请求或无限重建循环。',
+        suggestion: '将初始化请求移至 Notifier.build() / initState() 或用户交互回调中，避免在 build() 渲染路径触发副作用。',
+      });
+    }
+  }
+  return findings;
+}
+
+function detectUnthrottledAsyncNav({ filePath, lines, addedLines }) {
+  const findings = [];
+  const asyncRe = /\basync\s*\{/;
+  const navRe =
+    /\b(?:context\.push(?:Named|Replacement)?|context\.go(?:Named)?|GoRouter\.of\([^)]*\)\.(?:push|go)|Navigator\.(?:of\([^)]*\)\.)?push\w*)\s*\(/;
+  const guardRe = /\b(?:isLoading|isSubmitting|isNavigating|isBusy|isPending|inFlight|_isLocked|throttle|debounce|canNavigate|loading)\b/i;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const cleanHeader = stripStringsAndComments(lines[i]);
+    if (!asyncRe.test(cleanHeader)) continue;
+    const openCol = cleanHeader.indexOf('{', cleanHeader.indexOf('async'));
+    if (openCol < 0) continue;
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+
+    let hasAdded = false;
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      if (addedLines.has(k + 1)) {
+        hasAdded = true;
+        break;
+      }
+    }
+    if (!hasAdded) continue;
+
+    const blockText = lines.slice(Math.max(0, i - 1), endIdx + 1).map(stripStringsAndComments).join('\n');
+    if (guardRe.test(blockText)) continue;
+
+    let seenAwait = false;
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      const lineNo = k + 1;
+      const clean = stripStringsAndComments(lines[k]);
+      if (seenAwait && addedLines.has(lineNo) && navRe.test(clean) && !hasInlineSuppression(lines, k, 'FLR-NAV-01')) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-NAV-01',
+          file: filePath,
+          line: lineNo,
+          message: 'async 方法在 await 后直接执行路由 push/go 跳转，未检测到防连点互斥锁（弱网连续点击会重复入栈多个页面）。',
+          suggestion: '在首个 await 前加 `_isNavigating` / `isSubmitting` 互斥锁并在 `finally` 释放，或禁用按钮防重。',
+        });
+      }
+      if (/\bawait\b/.test(clean)) seenAwait = true;
+    }
+  }
+  return findings;
+}
+
+function detectResourceLeak({ filePath, fullText, lines, addedLines }) {
+  const findings = [];
+  const cleanFull = fullText.split(/\r?\n/).map(stripStringsAndComments).join('\n');
+  const checks = [
+    {
+      allocRe: /\bTimer(?:\.periodic)?\s*\(/,
+      releaseRe: /\.cancel\s*\(|ref\.onDispose\s*\(/,
+      label: 'Timer 未见配对 cancel() / ref.onDispose()',
+    },
+    {
+      allocRe: /\bStreamSubscription\b|\.\s*listen\s*\(/,
+      releaseRe: /\.cancel\s*\(|ref\.onDispose\s*\(/,
+      label: 'StreamSubscription / .listen() 未见配对 cancel() / ref.onDispose()',
+    },
+    {
+      allocRe: /\bWidgetsBinding\.instance\.addObserver\s*\(/,
+      releaseRe: /\bremoveObserver\s*\(/,
+      label: 'WidgetsBindingObserver 未见配对 removeObserver()',
+    },
+    {
+      allocRe: /\b(?:TextEditingController|ScrollController|AnimationController|TabController|PageController|FocusNode)\s*\(/,
+      releaseRe: /\.dispose\s*\(|ref\.onDispose\s*\(/,
+      label: 'Controller / FocusNode 未见配对 dispose()',
+    },
+  ];
+
+  // Skip Flutter Hooks `use*` files or lines already caught in build()
+  for (const [lineNo, rawText] of addedLines.entries()) {
+    const idx = lineNo - 1;
+    const t = stripStringsAndComments(rawText);
+    if (!t || /\buse(?:TextEditing|Scroll|Animation|Tab|Page)?Controller\b/.test(t)) continue;
+    if (/\bref\.listen\s*\(/.test(t)) continue; // Riverpod ref.listen auto-disposes
+    if (hasInlineSuppression(lines, idx, 'FLR-LEAK-01')) continue;
+
+    for (const c of checks) {
+      if (c.allocRe.test(t) && !c.releaseRe.test(cleanFull)) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-LEAK-01',
+          file: filePath,
+          line: lineNo,
+          message: `潜在内存泄漏：${c.label}。`,
+          suggestion: '请在 State.dispose() 或 ref.onDispose() 中成对释放订阅、定时器、Observer 或 Controller。',
+        });
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
+function detectRequestStorm({ filePath, lines, addedLines }) {
+  const findings = [];
+  const fnHeaderRe = /\b(?:Future<[^>]+>|FutureOr<[^>]+>|void)\s+\w+\s*\([^)]*\)\s*(?:async\s*)?\{/;
+  const apiCallRe = /\b\w+\.(?:fetch|get|post|put|delete|load|query|request)\w*\s*\(/gi;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripStringsAndComments(lines[i]);
+    const m = fnHeaderRe.exec(clean);
+    if (!m) continue;
+    const openCol = clean.indexOf('{', m.index);
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+
+    let hasAdded = false;
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      if (addedLines.has(k + 1)) {
+        hasAdded = true;
+        break;
+      }
+    }
+    if (!hasAdded || hasInlineSuppression(lines, i, 'FLR-STORM-01')) continue;
+
+    const body = lines.slice(i + 1, endIdx + 1).map(stripStringsAndComments).join('\n');
+    const matches = body.match(apiCallRe) || [];
+    if (matches.length >= 5) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-STORM-01',
+        file: filePath,
+        line: i + 1,
+        message: `单个方法内并发/连续发起了 ${matches.length} 个接口请求（易造成首页/直播间进房请求风暴与弱网拥塞）。`,
+        suggestion: '评估合并后端聚合接口，或按首屏渲染优先级分批/按需延迟加载非关键数据。',
+      });
+    }
+  }
+  return findings;
+}
+
+function detectPatchSmell({ filePath, lines, addedLines }) {
+  const findings = [];
+  const delayRe = /\bFuture\.delayed\s*\(/;
+  const sideEffectRe = /\b(?:setState\s*\(|ref\.(?:read|invalidate|refresh)\s*\(|state\s*=|context\.(?:push|go)|Navigator\.)/;
+
+  for (const [lineNo, rawText] of addedLines.entries()) {
+    const idx = lineNo - 1;
+    const t = stripStringsAndComments(rawText);
+    if (!delayRe.test(t) || hasInlineSuppression(lines, idx, 'FLR-PATCH-01')) continue;
+    const windowText = lines.slice(idx, Math.min(lines.length, idx + 4)).map(stripStringsAndComments).join('\n');
+    if (sideEffectRe.test(windowText)) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-PATCH-01',
+        file: filePath,
+        line: lineNo,
+        message: '使用 Future.delayed() 延时后再改状态/跳路由（典型“打补丁”写法，换个弱网或慢设备必复现时序 Bug）。',
+        suggestion: '请找出真正的前置就绪事件（如 Future/Stream 完成、mounted 或状态机转换），不要用硬编码延时掩盖竞态。',
+      });
+    }
+  }
+  return findings;
+}
+
 /**
  * Pure deterministic analyzer for a single file's added lines + full text.
  */
@@ -620,6 +814,11 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
     findings.push(...detectUnmountedAfterAwait({ filePath: normalized, lines, addedLines }));
     findings.push(...detectRefWatchInLifecycleOrCallback({ filePath: normalized, lines, addedLines }));
     findings.push(...detectControllerAllocInBuild({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectApiLoopInBuild({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectUnthrottledAsyncNav({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectResourceLeak({ filePath: normalized, fullText, lines, addedLines }));
+    findings.push(...detectRequestStorm({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectPatchSmell({ filePath: normalized, lines, addedLines }));
   }
 
   return findings;

@@ -248,3 +248,158 @@ test('parseUnifiedDiffAddedLines parses multi-hunk unified diff accurately', () 
   assert.equal(parsed[0].addedLines.get(11), 'final a = 1;');
   assert.equal(parsed[0].addedLines.get(12), 'final b = 2;');
 });
+
+test('FLR-API-LOOP [P0] catches direct API/invalidate calls in Widget.build() and allows inside onPressed', () => {
+  const code = `
+class HomePage extends ConsumerWidget {
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.read(homeRepoProvider).fetchBanner();
+    ref.invalidate(userProvider);
+    return ElevatedButton(
+      onPressed: () {
+        ref.invalidate(userProvider);
+      },
+      child: const Text('Refresh'),
+    );
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/home/presentation/pages/home_page.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  }).filter((f) => f.ruleId === 'FLR-API-LOOP' && f.severity === 'P0');
+  assert.equal(findings.length, 2);
+});
+
+test('FLR-NAV-01 [P1] catches unthrottled async route push and passes when guarded by isSubmitting', () => {
+  const bad = `
+class EntryCard extends StatelessWidget {
+  Future<void> onTapCard(BuildContext context) async {
+    final ok = await checkPermission();
+    if (!context.mounted) return;
+    if (ok) context.push('/detail');
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/home/presentation/widgets/entry_card.dart',
+      fullText: bad,
+      addedLines: makeAddedMap(bad),
+    }).filter((f) => f.ruleId === 'FLR-NAV-01' && f.severity === 'P1').length,
+    1,
+  );
+
+  const good = `
+class EntryCard extends StatefulWidget {
+  bool _isNavigating = false;
+  Future<void> onTapCard(BuildContext context) async {
+    if (_isNavigating) return;
+    _isNavigating = true;
+    try {
+      final ok = await checkPermission();
+      if (!context.mounted) return;
+      if (ok) context.push('/detail');
+    } finally {
+      _isNavigating = false;
+    }
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/home/presentation/widgets/entry_card.dart',
+      fullText: good,
+      addedLines: makeAddedMap(good),
+    }).filter((f) => f.ruleId === 'FLR-NAV-01').length,
+    0,
+  );
+});
+
+test('FLR-LEAK-01 [P1] catches Timer / StreamSubscription / Observer without cancel or dispose', () => {
+  const bad = `
+class LiveBannerState extends State<LiveBanner> {
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {});
+    WidgetsBinding.instance.addObserver(this);
+  }
+}
+`;
+  const badFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/live/presentation/widgets/live_banner.dart',
+    fullText: bad,
+    addedLines: makeAddedMap(bad),
+  }).filter((f) => f.ruleId === 'FLR-LEAK-01' && f.severity === 'P1');
+  assert.equal(badFindings.length, 2);
+
+  const good = `
+class LiveBannerState extends State<LiveBanner> {
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {});
+    WidgetsBinding.instance.addObserver(this);
+  }
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/live/presentation/widgets/live_banner.dart',
+      fullText: good,
+      addedLines: makeAddedMap(good),
+    }).filter((f) => f.ruleId === 'FLR-LEAK-01').length,
+    0,
+  );
+});
+
+test('FLR-STORM-01 [P1] catches >= 5 API requests fired inside a single initialization method', () => {
+  const storm = `
+class LiveRoomInit {
+  Future<void> enterRoom() async {
+    await Future.wait([
+      roomApi.fetchInfo(),
+      giftApi.fetchList(),
+      userApi.fetchProfile(),
+      rankApi.fetchBoard(),
+      configApi.fetchSwitch(),
+    ]);
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/live/presentation/controllers/live_room_init.dart',
+    fullText: storm,
+    addedLines: makeAddedMap(storm),
+  }).filter((f) => f.ruleId === 'FLR-STORM-01' && f.severity === 'P1');
+  assert.equal(findings.length, 1);
+});
+
+test('FLR-PATCH-01 [P1] catches Future.delayed used as a timing band-aid before state/navigation', () => {
+  const patchCode = `
+class SheetHelper {
+  void openNext(BuildContext context) {
+    Future.delayed(const Duration(milliseconds: 300), () {
+      context.push('/next');
+    });
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/mall/presentation/widgets/sheet_helper.dart',
+    fullText: patchCode,
+    addedLines: makeAddedMap(patchCode),
+  }).filter((f) => f.ruleId === 'FLR-PATCH-01' && f.severity === 'P1');
+  assert.equal(findings.length, 1);
+});

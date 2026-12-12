@@ -37,11 +37,12 @@ Inspect the JSON output:
 
 Inspect the exact diff (`git diff HEAD` + any untracked source files, or `git diff --cached` for `--staged`). Check **ONLY** the domains present in `triggeredDomains`:
 
-1. **`ASYNC` (Out-of-order & Concurrency)**:
+1. **`ASYNC` (Timing, Out-of-order & Concurrency)**:
+   - API called before auth/session/prerequisites are ready, from an inactive/hidden Tab, or re-triggered in a loop by state changes it writes itself.
    - First-screen / refresh / filter / pagination requests missing an epoch/version check before committing state (including late `catch`/`finally` overwriting newer state or cursors).
    - Refresh and load-more running concurrently without mutual exclusion, or transient pagination failure setting `hasMore = false`.
    - Optimistic write rollback restoring an entire stale snapshot and clobbering newer metadata fetched in the meantime.
-   - Missing re-entrancy / double-tap lock before async validation or submission; cross-account in-flight response leaking after logout/account switch.
+   - Missing re-entrancy / double-tap lock before async validation, submission, or route push; cross-account in-flight response leaking after logout/account switch.
 2. **`RIV` (Riverpod 3.x Runtime Traps)**:
    - `autoDispose` provider triggered via `ref.read(notifier)` for an async write/upload/submit without `ref.keepAlive()` (or active subscription), risking mid-flight disposal and lost response.
    - Non-idempotent or business-error provider accidentally hitting Riverpod 3.x default automatic retry (up to 10x).
@@ -54,13 +55,14 @@ Inspect the exact diff (`git diff HEAD` + any untracked source files, or `git di
    - Client faking payment success or locally computing/incrementing balance before authoritative server verification/snapshot.
    - External payment app / multi-instance selector returning to foreground with no SDK callback leaving an in-flight lock stuck forever.
    - Token-refresh 401 concurrency lock missing, refresh failure triggering logout loops, or replayed request lacking a skip-refresh guard.
-5. **`DATA` (Contract & AI Over-Engineering Traps)**:
-   - Missing/nullable business values (e.g., money, commission, counts) silently coerced with `?? 0` instead of preserving `null` / empty display semantics.
+5. **`DATA` (Over-defensiveness, Contract & Schema)**:
+   - Missing/nullable business values (e.g., money, commission, counts) silently coerced with `?? 0` or `?? ''` instead of preserving `null` / empty display semantics; redundant null-checks on non-nullable types or broad `try/catch` hiding real bugs.
    - Local DB schema modified without bumping `schemaVersion` + migration; cache keys missing account isolation.
 6. **`UI` (Interaction & Accessibility)**:
    - Unneutralized platform default ripple/underline/divider violating the repo's design system; cross-role design token misuse (e.g., spacing token used as radius/fontSize).
    - Modal/drawer failing to isolate underlying screen-reader semantics (`ExcludeSemantics` / barrier) or fixed text heights clipping scaled system fonts.
-7. **`TEST` (Anti-Test-Theater & Absence Blindness)**:
+7. **`TEST` (Root-Cause Fix, Anti-Test-Theater & Absence Blindness)**:
+   - Band-aid check: is this change patching a symptom (`addPostFrameCallback`, `Future.delayed`, extra `if` workarounds, or duplicated state) instead of fixing the underlying state machine or lifecycle root cause?
    - Mutation check: if the core fix condition were deleted, would the added test actually fail? Do async race fixes test out-of-order completion (`Completer` / `fake_async`) rather than happy-path order only?
    - Absence blindness: what MUST have been updated alongside this diff (error/empty state, caller, spec, migration) but is missing?
 
