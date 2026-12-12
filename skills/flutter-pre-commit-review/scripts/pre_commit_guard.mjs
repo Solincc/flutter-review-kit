@@ -423,7 +423,8 @@ function detectUnthrottledAsyncNav({ filePath, lines, addedLines }) {
   const asyncRe = /\basync\s*\{/;
   const navRe =
     /\b(?:context\.push(?:Named|Replacement)?|context\.go(?:Named)?|GoRouter\.of\([^)]*\)\.(?:push|go)|Navigator\.(?:of\([^)]*\)\.)?push\w*)\s*\(/;
-  const guardRe = /\b(?:isLoading|isSubmitting|isNavigating|isBusy|isPending|inFlight|_isLocked|throttle|debounce|canNavigate|loading)\b/i;
+  const guardRe =
+    /\b_?(?:isLoading|isSubmitting|isNavigating|isBusy|isPending|inFlight|isLocked|throttle|debounce|canNavigate|loading|navigating|submitting)\b/i;
 
   for (let i = 0; i < lines.length; i += 1) {
     const cleanHeader = stripStringsAndComments(lines[i]);
