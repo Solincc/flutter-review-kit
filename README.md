@@ -45,7 +45,8 @@ cd $HOME\flutter-review-kit
   ```bash
   flr-review                   # 扫描当前全部未提交改动（含新建文件）
   flr-review --staged          # 只扫描已 git add 的改动
-  flr-review --base origin/main # 提 PR 前扫整条分支
+  flr-review <提交SHA>         # 自动识别普通提交或合并 PR，回放该次改动
+  flr-review lib/features/live # 直接扫描指定模块目录或文件
   ```
 
 > 若终端提示找不到 `flr-review`，把 `export PATH="$HOME/.local/bin:$PATH"` 加到 `~/.zshrc` 或 `~/.bashrc` 即可。

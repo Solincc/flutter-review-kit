@@ -24,7 +24,7 @@ metadata:
 ```bash
 node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json
 ```
-Pass `--staged` for staged-only or `--base <ref>` for a branch sweep. Include returned `findings` verbatim; stop immediately if `changedFileCount === 0`. Load `projectOverrides` first (if non-empty) instead of reading huge root docs, and load `relatedSpecs` only when `riskTier != L1`.
+Pass `--staged` for staged-only, a `<commit-sha>` / `<path>` if the user wants to inspect a specific commit, merged PR, or module directory, or `--base <ref>` for a branch sweep. Include returned `findings` verbatim; stop immediately if `changedFileCount === 0`. Load `projectOverrides` first (if non-empty) instead of reading huge root docs, and load `relatedSpecs` only when `riskTier != L1`.
 
 ## Step 2: Semantic Audit (Only Irreducible Judgment Calls in `triggeredDomains`)
 

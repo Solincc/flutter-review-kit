@@ -959,6 +959,26 @@ function runOptionalRepoChecks(cwd) {
   return findings;
 }
 
+function walkDartFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkDartFiles(p, out);
+    else if (entry.name.endsWith('.dart')) out.push(p);
+  }
+  return out;
+}
+
+export function resolveCommitTarget(cwd, ref) {
+  const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd) || cwd;
+  const full = tryGit(['rev-parse', '--verify', `${ref}^{commit}`], repoRoot);
+  if (!full) return null;
+  const parentsLine = tryGit(['rev-list', '--parents', '-n', '1', full], repoRoot) || '';
+  const parts = parentsLine.trim().split(/\s+/);
+  if (parts.length >= 3) return { baseRef: parts[1], headRef: parts[2] };
+  if (parts.length === 2) return { baseRef: parts[1], headRef: full };
+  return { baseRef: full, headRef: full };
+}
+
 function collectUntrackedEntries(repoRoot) {
   const raw = tryGit(['ls-files', '--others', '--exclude-standard', '-z'], repoRoot);
   if (!raw) return [];
@@ -977,7 +997,7 @@ function collectUntrackedEntries(repoRoot) {
   return entries;
 }
 
-export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', runRepoChecks = true } = {}) {
+export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true } = {}) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
   if (!repoRoot) throw new Error(`当前目录不是 Git 仓库：${cwd}`);
 
@@ -990,6 +1010,18 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
   } else if (mode === 'range') {
     const left = tryGit(['merge-base', baseRef, headRef], repoRoot) || baseRef;
     parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', '-U0', '--diff-filter=ACMRT', left, headRef], repoRoot));
+  } else if (mode === 'path') {
+    const absTarget = path.resolve(repoRoot, targetPath);
+    if (!fs.existsSync(absTarget)) throw new Error(`路径不存在：${targetPath}`);
+    const stat = fs.statSync(absTarget);
+    const files = stat.isDirectory() ? walkDartFiles(absTarget) : [absTarget];
+    parsedFiles = files.map((abs) => {
+      const rel = path.relative(repoRoot, abs).replaceAll('\\', '/');
+      const text = fs.readFileSync(abs, 'utf8');
+      const addedLines = new Map();
+      text.split(/\r?\n/).forEach((l, i) => addedLines.set(i + 1, l));
+      return { filePath: rel, addedLines, preloadedText: text };
+    });
   } else {
     const args = hasHead ? ['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT'];
     parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
@@ -1092,7 +1124,8 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
 }
 
 function parseCliArgs(argv) {
-  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', json: false, runRepoChecks: true, cwd: process.cwd() };
+  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, cwd: process.cwd() };
+  const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--staged') opts.mode = 'staged';
@@ -1101,11 +1134,34 @@ function parseCliArgs(argv) {
     else if (a === '--head') opts.headRef = argv[++i];
     else if (a === '--json') opts.json = true;
     else if (a === '--no-repo-checks') opts.runRepoChecks = false;
+    else if (a === '--with-repo-checks') opts.runRepoChecks = true;
     else if (a === '--repo') opts.cwd = argv[++i];
     else if (a === '-h' || a === '--help') {
-      console.log('Usage: flr-review [--staged | --base <ref> [--head <ref>]] [--json] [--no-repo-checks] [--repo <dir>]');
+      console.log('Usage: flr-review [commit-or-path] [--staged | --base <ref> [--head <ref>]] [--json] [--no-repo-checks]');
       process.exit(0);
-    } else throw new Error(`未知参数：${a}`);
+    } else if (a.startsWith('-')) throw new Error(`未知参数：${a}`);
+    else positionals.push(a);
+  }
+
+  if (positionals.length === 1) {
+    const target = positionals[0];
+    const absPath = path.resolve(opts.cwd, target);
+    if (fs.existsSync(absPath)) {
+      opts.mode = 'path';
+      opts.targetPath = target;
+    } else {
+      const range = resolveCommitTarget(opts.cwd, target);
+      if (!range) throw new Error(`既不是本地文件/目录，也不是有效的 Git 提交：${target}`);
+      opts.mode = 'range';
+      opts.baseRef = range.baseRef;
+      opts.headRef = range.headRef;
+    }
+  } else if (positionals.length > 1) {
+    throw new Error(`最多支持一个位置参数（提交 SHA 或路径），收到：${positionals.join(' ')}`);
+  }
+
+  if (opts.runRepoChecks === null) {
+    opts.runRepoChecks = opts.mode === 'uncommitted' || opts.mode === 'staged';
   }
   return opts;
 }

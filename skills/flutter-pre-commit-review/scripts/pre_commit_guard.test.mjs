@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, collapseRepeatedFindings, parseUnifiedDiffAddedLines, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, collapseRepeatedFindings, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -279,4 +279,24 @@ class BadPage extends StatelessWidget {
     }).filter((f) => f.ruleId === 'FLR-PLAT-01' && f.severity === 'P0').length,
     1,
   );
+});
+
+test('resolveCommitTarget & path mode support one-arg commit/PR and directory scanning', () => {
+  const dir = initTempGitRepo();
+  try {
+    const f = path.join(dir, 'lib/bad.dart');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, "class A { void s(SharedPreferences p) { p.setString('access_token', 'x'); } }\n");
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: bad commit'], { cwd: dir, stdio: 'ignore' });
+    const tip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
+    const target = resolveCommitTarget(dir, tip);
+    assert.ok(target && target.baseRef && target.headRef === tip);
+
+    const pathReport = runPreCommitGuard({ cwd: dir, mode: 'path', targetPath: 'lib', runRepoChecks: false });
+    assert.equal(pathReport.summary.p0, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
