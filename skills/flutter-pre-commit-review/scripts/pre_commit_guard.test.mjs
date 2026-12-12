@@ -229,3 +229,54 @@ test('Project-local overrides under FLR_PROJECTS_DIR load extra_rules.md and exe
     fs.rmSync(overridesRoot, { recursive: true, force: true });
   }
 });
+
+test('FLR-PLAT-01 & FLR-PLAT-02 catch Web dart:io/Platform.isIOS, Manifest hazards, and UI MethodChannel', () => {
+  const dartCode = `
+import 'dart:io';
+class BadPage extends StatelessWidget {
+  void callNative() {
+    final ch = MethodChannel('custom/channel');
+    if (Platform.isIOS) ch.invokeMethod('ping');
+  }
+}
+`;
+  const dartFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/home/presentation/bad_page.dart',
+    fullText: dartCode,
+    addedLines: makeAddedMap(dartCode),
+    hasWebTarget: true,
+  });
+  assert.equal(dartFindings.filter((f) => f.ruleId === 'FLR-PLAT-01').length, 2);
+  assert.equal(dartFindings.filter((f) => f.ruleId === 'FLR-PLAT-02' && f.severity === 'P0').length, 1);
+
+  const manifest = `
+<manifest>
+  <application android:usesCleartextTraffic="true">
+    <activity android:name=".DeepLinkActivity">
+      <intent-filter><action android:name="android.intent.action.VIEW"/></intent-filter>
+    </activity>
+  </application>
+</manifest>
+`;
+  const manifestFindings = analyzeFileChanges({
+    filePath: 'android/app/src/main/AndroidManifest.xml',
+    fullText: manifest,
+    addedLines: makeAddedMap(manifest),
+  });
+  assert.equal(manifestFindings.filter((f) => f.ruleId === 'FLR-PLAT-01' && f.severity === 'P0').length, 2);
+
+  const plist = `
+<dict>
+  <key>NSAllowsArbitraryLoads</key>
+  <true/>
+</dict>
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'ios/Runner/Info.plist',
+      fullText: plist,
+      addedLines: makeAddedMap(plist),
+    }).filter((f) => f.ruleId === 'FLR-PLAT-01' && f.severity === 'P0').length,
+    1,
+  );
+});

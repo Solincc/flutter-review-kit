@@ -54,6 +54,7 @@ const DOMAIN_PATH_RULES = [
   { domain: 'PAY_AUTH', pattern: /(pay|payment|order|checkout|wallet|recharge|iap|balance|auth|token|login|account|security|privacy)/i },
   { domain: 'DATA', pattern: /(\/data\/|\/domain\/|dto|mapper|model|repository|datasource|database|drift|cache|api)/i },
   { domain: 'UI', pattern: /(uikit|\/widgets\/|\/pages\/|sheet|dialog|drawer|theme|token|style)/i },
+  { domain: 'PLATFORM', pattern: /^(android|ios|web|macos|windows|linux)\//i },
   { domain: 'TEST', pattern: /(^test\/|controller|notifier|repository|service|payment|auth|live)/i },
 ];
 
@@ -675,10 +676,148 @@ export function collapseRepeatedFindings(findings, maxPerRulePerFile = 3) {
   return out;
 }
 
+function collectPlatformFileFindings({ filePath, fullText, addedLines, hasWebTarget }) {
+  const findings = [];
+  const lines = fullText.split(/\r?\n/);
+
+  // 1. AndroidManifest.xml checks
+  if (/(^|\/)AndroidManifest\.xml$/i.test(filePath)) {
+    for (const [lineNo, raw] of addedLines.entries()) {
+      const t = raw.trim();
+      if (!t || t.startsWith('<!--')) continue;
+      if (/android:usesCleartextTraffic\s*=\s*["']true["']/i.test(t)) {
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-PLAT-01',
+          file: filePath,
+          line: lineNo,
+          message: 'AndroidManifest.xml 新增 android:usesCleartextTraffic="true"（允许全量明文 HTTP 流量，存在中间人劫持风险）。',
+          suggestion: '使用 HTTPS 或仅对局部调试域名配置 networkSecurityConfig，勿在正式清单开启全局明文。',
+        });
+      }
+      if (/android:allowBackup\s*=\s*["']true["']/i.test(t)) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-PLAT-01',
+          file: filePath,
+          line: lineNo,
+          message: 'AndroidManifest.xml 开启了 android:allowBackup="true"（可能通过 ADB 备份导出应用敏感数据）。',
+          suggestion: '建议设为 false 或通过 dataExtractionRules/fullBackupContent 排除敏感目录。',
+        });
+      }
+      if (/<(activity|service|receiver)\b/i.test(t)) {
+        const block = lines.slice(Math.max(0, lineNo - 1), Math.min(lines.length, lineNo + 12)).join('\n');
+        if (/<intent-filter\b/i.test(block) && !/android:exported\s*=/i.test(block)) {
+          findings.push({
+            severity: 'P0',
+            ruleId: 'FLR-PLAT-01',
+            file: filePath,
+            line: lineNo,
+            message: '含 <intent-filter> 的 Android 组件缺少 android:exported 属性（Android 12+ 编译/安装必失败）。',
+            suggestion: '显式声明 android:exported="true" 或 "false"。',
+          });
+        }
+      }
+    }
+    return findings;
+  }
+
+  // 2. iOS Info.plist checks
+  if (/(^|\/)Info\.plist$/i.test(filePath)) {
+    for (const [lineNo, raw] of addedLines.entries()) {
+      if (/NSAllowsArbitraryLoads/i.test(raw)) {
+        const win = lines.slice(Math.max(0, lineNo - 1), Math.min(lines.length, lineNo + 3)).join('\n');
+        if (/<true\s*\/>/i.test(win)) {
+          findings.push({
+            severity: 'P0',
+            ruleId: 'FLR-PLAT-01',
+            file: filePath,
+            line: lineNo,
+            message: 'iOS Info.plist 开启了 NSAllowsArbitraryLoads=true（全局关闭 ATS 传输安全，App Store 审核易被拒）。',
+            suggestion: '改用 HTTPS 或仅针对特定老旧域名配置 NSExceptionDomains。',
+          });
+        }
+      }
+    }
+    return findings;
+  }
+
+  // 3. Dart cross-platform checks (Web safety + PlatformChannel boundary)
+  if (!filePath.endsWith('.dart') || filePath.startsWith('test/') || filePath.startsWith('integration_test/') || filePath.endsWith('_test.dart')) {
+    return findings;
+  }
+  const isLibFile = filePath.startsWith('lib/');
+  if (!isLibFile) return findings;
+
+  const isPresentation = filePath.includes('/presentation/');
+  const cleanFull = lines.map(stripStringsAndComments).join('\n');
+  const hasKIsWebGuard = /\bkIsWeb\b/.test(cleanFull);
+
+  for (const [lineNo, raw] of addedLines.entries()) {
+    const idx = lineNo - 1;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('///')) continue;
+    const codeOnly = stripLineComment(raw);
+    const codeNoStrings = stripStringsAndComments(raw);
+
+    // Unconditional dart:io import when repo supports web
+    if (
+      hasWebTarget &&
+      /^\s*(?:import|export)\s+['"]dart:io['"]/.test(codeOnly) &&
+      !/\bif\s*\(\s*dart\.library\./.test(codeOnly) &&
+      !hasInlineSuppression(lines, idx, 'FLR-PLAT-01')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-PLAT-01',
+        file: filePath,
+        line: lineNo,
+        message: '项目包含 web/ 目标但直接导入了 `dart:io`（Web 端编译/运行会直接报错）。',
+        suggestion: '跨平台共享代码请使用条件导入（if (dart.library.io)）或改用 defaultTargetPlatform / 平台抽象层。',
+      });
+    }
+
+    // Platform.isAndroid / Platform.isIOS without kIsWeb guard
+    if (
+      hasWebTarget &&
+      /\bPlatform\.(?:isAndroid|isIOS|isMacOS|isWindows|isLinux|operatingSystem)\b/.test(codeNoStrings) &&
+      !hasKIsWebGuard &&
+      !hasInlineSuppression(lines, idx, 'FLR-PLAT-01')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-PLAT-01',
+        file: filePath,
+        line: lineNo,
+        message: '直接访问 `Platform.is*` 但文件内未见 `kIsWeb` 守卫（Web 端运行必抛 UnsupportedError）。',
+        suggestion: '先判断 `!kIsWeb && Platform.is...`，或在 UI 层改用 `defaultTargetPlatform`。',
+      });
+    }
+
+    // Presentation directly invoking MethodChannel / EventChannel / BasicMessageChannel
+    if (
+      isPresentation &&
+      /\b(?:MethodChannel|EventChannel|BasicMessageChannel)\s*\(/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-PLAT-02')
+    ) {
+      findings.push({
+        severity: 'P0',
+        ruleId: 'FLR-PLAT-02',
+        file: filePath,
+        line: lineNo,
+        message: 'Presentation UI 层直接构造/调用原生 PlatformChannel（绕过防腐层，极难测试且易泄漏原生差异）。',
+        suggestion: '将 MethodChannel/EventChannel 封装进 Core/Data Service，通过 Domain 接口向 UI 暴露。',
+      });
+    }
+  }
+
+  return findings;
+}
+
 /**
  * Pure deterministic analyzer for a single file's added lines + full text.
  */
-export function analyzeFileChanges({ filePath, fullText, addedLines }) {
+export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarget = false }) {
   const findings = [];
   const normalized = filePath.replaceAll('\\', '/');
   const lines = fullText.split(/\r?\n/);
@@ -716,8 +855,12 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
     return findings;
   }
 
-  if (isGeneratedPath(normalized) || !normalized.endsWith('.dart')) return findings;
-  if (normalized.startsWith('test/') || normalized.startsWith('integration_test/') || normalized.endsWith('_test.dart')) return findings;
+  if (isGeneratedPath(normalized)) return findings;
+
+  findings.push(...collectPlatformFileFindings({ filePath: normalized, fullText, addedLines, hasWebTarget }));
+
+  if (!normalized.endsWith('.dart')) return findings;
+  if (normalized.startsWith('test/') || normalized.startsWith('integration_test/') || normalized.endsWith('_test.dart')) return collapseRepeatedFindings(findings);
 
   const isDemoFile = normalized.includes('/uikit/demo/') || normalized.endsWith('_demo.dart') || normalized.endsWith('_mock_data.dart');
 
@@ -886,10 +1029,17 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
       }
     }
 
-    const needText = !isGeneratedPath(n) && n.endsWith('.dart') && !n.startsWith('test/') && !n.startsWith('integration_test/') && !n.endsWith('_test.dart');
+    const isPlatformConfig = /(^|\/)(?:AndroidManifest\.xml|Info\.plist)$/i.test(n);
+    const needText =
+      isPlatformConfig ||
+      (!isGeneratedPath(n) && n.endsWith('.dart') && !n.startsWith('test/') && !n.startsWith('integration_test/') && !n.endsWith('_test.dart'));
     const fullText = needText ? (entry.preloadedText ?? readTargetFileContent({ cwd: repoRoot, mode, headRef, filePath: entry.filePath })) : '';
+    const hasWebTarget = fs.existsSync(path.join(repoRoot, 'web'));
     if (fullText !== null) {
-      findings.push(...analyzeFileChanges({ filePath: entry.filePath, fullText, addedLines: entry.addedLines }));
+      if (/\b(?:dart:io|Platform\.is|defaultTargetPlatform|kIsWeb|MethodChannel|EventChannel)\b/.test(fullText)) {
+        triggeredDomains.add('PLATFORM');
+      }
+      findings.push(...analyzeFileChanges({ filePath: entry.filePath, fullText, addedLines: entry.addedLines, hasWebTarget }));
     }
   }
 

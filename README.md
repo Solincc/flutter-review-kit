@@ -9,7 +9,7 @@
 ## 为什么用它？
 
 1. **第一道：1 秒脚本自动扫（不花钱、不看走眼）**  
-   本地脚本秒级拦截 **17 类**可机械判定的硬伤（明文存凭证、沙箱忘关、`await` 后漏 `mounted`、空 `catch` 吞错、重复跳路由、内存泄漏等），同文件同类问题自动折叠，不刷屏。
+   本地脚本秒级拦截 **19 类**可机械判定的硬伤（明文存凭证、沙箱忘关、`await` 后漏 `mounted`、空 `catch` 吞错、跨平台原生风险、内存泄漏等），同文件同类问题自动折叠，不刷屏。
 2. **第二道：AI 深度查逻辑（只看真正危险的地方）**  
    脚本扫完后，AI 只盯着脚本查不出来的并发竞态、Riverpod 3.x 生命周期、音视频资源释放、支付状态机、假修复与假测试。**没大问题直接放行，绝不硬凑挑刺。**
 
@@ -69,11 +69,11 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 
 ---
 
-## 完整能力清单（4 大类 17 项自动规则 + 7 类 AI 深审）
+## 完整能力清单（5 大类 19 项自动规则 + 8 类 AI 深审）
 
 所有发现只分两级：**`[P0]`（必须修，会出事故）** 和 **`[P1]`（重要隐患）**。自动跳过 `*.g.dart`、`*.freezed.dart`、`*.gen.dart` 和 `third_party/**`。
 
-### 一、脚本 1 秒自动拦截（4 大类 17 条）
+### 一、脚本 1 秒自动拦截（5 大类 19 条）
 
 | 类别 | ID | 级别 | 拦截内容（通俗解释） |
 | :--- | :--- | :---: | :--- |
@@ -90,12 +90,14 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 | | `FLR-ARCH-02` | **P1** | Presentation / Domain 层直接透传 `Map<String, dynamic>` / `Object?` |
 | | `FLR-ARCH-03` | **P1** | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double` 强转（线上易崩溃） |
 | | `FLR-ARCH-04` | **P1** | 修改核心逻辑 `≥ 15` 行却 `0` 测试变更，或单次非生成改动超 `800` 行 |
+| **跨平台与原生** | `FLR-PLAT-01` | **P0/P1** | `AndroidManifest.xml` 明文流量/缺 `exported`、`Info.plist` 禁用 ATS、Web 项目裸导 `dart:io` 或未守卫 `kIsWeb` 调 `Platform.is*` |
+| | `FLR-PLAT-02` | **P0** | Presentation UI 层直接构造/调用 `MethodChannel`/`EventChannel`（绕过防腐层） |
 | **防补丁与内存** | `FLR-PATCH-01` | **P1** | 在 `build()` 内新建控制器，或 `Timer`/`Stream`/Observer/Controller 缺配对释放 |
 | | `FLR-PATCH-02` | **P1** | 空 `catch` 吞异常，或只写一句 `debugPrint`/`Log.d` 敷衍过检查 |
 | | `FLR-PATCH-03` | **P1** | `Future.delayed` 延时补丁、空 `setState(() {})`、`print()`、`findChildIndexCallback`、无理由 `ignore` |
 | | `FLR-PATCH-04` | **P1** | 在超 `800` 行的巨型状态文件里继续叠加 `epoch`/`flag`/`mounted` 补丁 |
 
-### 二、AI 深度审查（7 类高危语义）
+### 二、AI 深度审查（8 类高危语义）
 
 1. **请求时机与连点竞态**：未等登录态/前置条件就绪或隐藏 Tab 提前发请求；`unawaited(...)` 异步失控；先发慢请求覆盖新数据；失败回滚伤及新元数据。
 2. **Riverpod 3.x 隐蔽坑**：`autoDispose` 异步提交丢失回包；非幂等接口撞上默认 10 次重试；离屏暂停导致后台状态停更；断网清空整页。
@@ -103,7 +105,8 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 4. **支付、登录与安全底线**：本地伪造成功或推算余额；外部支付无回调回前台卡死；Token 刷新并发雪崩或死循环。
 5. **过度防御、空值与数据库**：`?? 0`/`?? ''` 掩盖后端空值；`dynamic` 逃逸；改表结构漏升级 `schemaVersion` 与迁移脚本。
 6. **界面交互与无障碍**：未中和默认波纹/双下划线；弹窗打开时读屏穿透；写死文字高度导致大字号溢出。
-7. **拒绝假修复 & 假测试**：禁止用机械防御掩盖上游根因；删掉修复条件后测试必须能挂；异步竞态须测乱序完成。
+7. **跨平台差异（Android / iOS / Web / Desktop）**：权限与隐私描述是否双端对齐、Android 返回键 vs iOS 右滑返回一致收口、刘海屏/手势导航条与软键盘遮挡、原生插件在不支持平台的降级策略。
+8. **拒绝假修复 & 假测试**：禁止用机械防御掩盖上游根因；删掉修复条件后测试必须能挂；异步竞态须测乱序完成。
 
 ---
 
@@ -114,7 +117,7 @@ flutter-review-kit/
 ├── install.sh / install.ps1 / uninstall.sh    # 一键安装、Windows 支持、随时卸载
 ├── pack.sh                                    # 离线环境一键打包（< 20 KB）
 └── skills/flutter-pre-commit-review/
-    ├── SKILL.md                               # 给 AI 看的极简审查说明书（仅 46 行）
+    ├── SKILL.md                               # 给 AI 看的极简审查说明书（仅 49 行）
     └── scripts/
         ├── pre_commit_guard.mjs               # 第一道：1 秒确定性扫描脚本（零依赖）
         └── pre_commit_guard.test.mjs          # 脚本自带的单元测试（node --test）

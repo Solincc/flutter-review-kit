@@ -34,7 +34,10 @@ Pass `--staged` for staged-only or `--base <ref>` for a branch sweep. Include re
 4. **`PAY_AUTH`**: Client faking payment success or balance before server verification; external payment returning with no SDK callback leaving lock stuck; token-refresh concurrency/logout loop or missing replay guard.
 5. **`DATA`**: Missing/nullable business values (money/counts) coerced with `?? 0` / `?? ''`; `dynamic` escaping; DB schema modified without `schemaVersion` bump + migration.
 6. **`UI`**: Unneutralized default ripple/underline/divider; cross-role token misuse; modal failing to isolate background screen-reader focus; fixed text height clipping scaled fonts.
-7. **`TEST`**:
+7. **`PLATFORM` (Android / iOS / Web / Desktop)**:
+   - Dual-platform parity: new permissions in `AndroidManifest.xml` matched with `Info.plist` usage descriptions and denied-permission settings loop; Android `PopScope`/back-key vs iOS swipe-back consistency; iOS `AudioSession`/PiP vs Android background/selector resume.
+   - SafeArea / keyboard avoidance (`resizeToAvoidBottomInset`) on notched screens and gesture navigation bars; Web/Desktop graceful fallback for native-only plugins.
+8. **`TEST`**:
    - **Anti-gaming**: Did the diff patch a symptom (`addPostFrameCallback`, `Future.delayed`, defensive `if`/`catch`) instead of fixing the root cause?
    - **Mutation check**: Would the added test fail if the fix condition were deleted? Do async fixes test out-of-order completion (`Completer`/`fake_async`)?
    - **Absence blindness**: What MUST have changed alongside this diff (error/empty state, caller, spec, migration) but is missing?
