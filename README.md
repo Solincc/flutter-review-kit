@@ -86,7 +86,7 @@ cd ~/flutter-review-kit && git pull
 | **P1** | 弱网连点重复跳路由 | `async` 方法 `await` 后直接 `context.push`/`go`/`Navigator.push` 且无防重锁，弱网连点会连续入栈多个页面 |
 | **P1** | 内存泄漏（未释放资源） | 新增 `Timer`、`StreamSubscription`/`.listen()`、`addObserver` 或控制器，但同文件未见配对 `cancel`/`dispose`/`removeObserver` |
 | **P1** | 进页/进房请求风暴 | 单个初始化方法内一口气并发/连续发 ≥ 5 个接口，提醒合并聚合接口或分级延迟加载 |
-| **P1** | 假修复 / 糊弄检查 | 在 `catch` 里只补一句 `debugPrint` / `Log.d` 糊弄空异常检查，或用 `Future.delayed()` 延时掩盖时序问题 |
+| **P1** | 假修复 / 巨型文件叠补丁 | 在 `catch` 里只补一句 `debugPrint`/`Log.d` 糊弄、用 `Future.delayed()` 掩盖时序，或在 > 800 行的巨型文件里继续叠加 `epoch`/`flag`/`mounted` 补丁 |
 | **P1** | `await` 后直接改状态 | `async` 方法在 `await` 后直接用 `ref` / `state` / `Navigator`，缺少 `ref.mounted` / `context.mounted` 判断（Riverpod 3.x 会直接抛异常） |
 | **P1** | `build()` 里新建控制器 | 在 `Widget.build()` 里直接创建 `TextEditingController` / `ScrollController` / `FocusNode`，导致每次重绘都内存泄漏 |
 | **P1** | 空 `catch` 吞报错 | 写了空的 `catch {}`，线上报错悄无声息变白屏 |

@@ -423,3 +423,58 @@ class PayService {
   }).filter((f) => f.ruleId === 'FLR-PATCH-02' && f.severity === 'P1');
   assert.equal(findings.length, 1);
 });
+
+test('FLR-RIV-01 ignores synchronous nested callbacks after await (e.g. showGeneralDialog pageBuilder / ()=> callbacks)', () => {
+  const code = `
+class TicketSheetState extends ConsumerState<TicketSheet> {
+  Future<void> open() async {
+    final session = await createSession();
+    final helper = Helper(
+      currentAccountId: () => ref.read(userIdProvider),
+      onClose: () {
+        ref.read(closedProvider.notifier).state = true;
+      },
+    );
+    await showGeneralDialog(
+      context: context,
+      pageBuilder: (dialogCtx, _, __) {
+        return PopScope(
+          onPopInvokedWithResult: (didPop, _) {
+            Navigator.of(dialogCtx).pop();
+          },
+          child: const SizedBox(),
+        );
+      },
+    );
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/live/presentation/widgets/sheet/ticket_sheet.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  }).filter((f) => f.ruleId === 'FLR-RIV-01');
+  assert.equal(findings.length, 0);
+});
+
+test('FLR-PATCH-03 [P1] warns when stacking new epoch/flag/mounted patches inside >800-line giant state files', () => {
+  const padding = Array.from({ length: 805 }, (_, i) => `// line ${i}`).join('\n');
+  const addedChunk = [
+    'int _extraEpoch = 0;',
+    'bool _extraInFlight = false;',
+    'void next() {',
+    '  if (!mounted) return;',
+    ...Array.from({ length: 14 }, (_, i) => `  final v${i} = ${i};`),
+    '}',
+  ].join('\n');
+  const fullText = `${padding}\n${addedChunk}\n`;
+  const addedLines = new Map();
+  addedChunk.split('\n').forEach((line, idx) => addedLines.set(806 + idx, line));
+
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/shared/feed/presentation/giant_flow.dart',
+    fullText,
+    addedLines,
+  }).filter((f) => f.ruleId === 'FLR-PATCH-03' && f.severity === 'P1');
+  assert.equal(findings.length, 1);
+});

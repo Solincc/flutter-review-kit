@@ -234,10 +234,50 @@ function detectUnmountedAfterAwait({ filePath, lines, addedLines }) {
 
     let seenAwait = false;
     let mountedGuarded = false;
+    let nestedClosureDepth = 0;
+    let inArrowCallback = false;
 
     for (let k = i + 1; k <= endIdx; k += 1) {
       const clean = stripStringsAndComments(lines[k]);
       const lineNo = k + 1;
+
+      // Track nested callback closures `(args) { ... }` (excluding control-flow blocks like if/for/while/switch/catch)
+      if (nestedClosureDepth > 0) {
+        for (const ch of clean) {
+          if (ch === '{') nestedClosureDepth += 1;
+          else if (ch === '}') nestedClosureDepth -= 1;
+        }
+        if (nestedClosureDepth < 0) nestedClosureDepth = 0;
+        continue;
+      }
+
+      if (inArrowCallback) {
+        if (clean.includes(';')) inArrowCallback = false;
+        continue;
+      }
+
+      if (/\)\s*(?:async\s*)?=>/.test(clean)) {
+        if (!clean.includes(';')) inArrowCallback = true;
+        continue;
+      }
+
+      const nestedFnMatch = /(?:\)|=>)\s*\{/.exec(clean);
+      const isControlFlow = /\b(?:if|for|while|switch|catch|else|try|finally)\b/.test(
+        clean.slice(0, nestedFnMatch ? nestedFnMatch.index + 1 : clean.length),
+      );
+      if (nestedFnMatch && !isControlFlow) {
+        let delta = 0;
+        for (let c = nestedFnMatch.index; c < clean.length; c += 1) {
+          if (clean[c] === '{') delta += 1;
+          else if (clean[c] === '}') delta -= 1;
+        }
+        if (delta > 0) {
+          nestedClosureDepth = delta;
+          continue;
+        }
+        // Single-line callback `{ ... }` already closed on this line
+        if (delta === 0) continue;
+      }
 
       if (/\b(?:ref\.mounted|context\.mounted|!\s*mounted|\bmounted\b)\b/.test(clean)) {
         mountedGuarded = true;
@@ -577,6 +617,36 @@ function detectPatchSmell({ filePath, lines, addedLines }) {
   return findings;
 }
 
+function detectGiantFilePatching({ filePath, lines, addedLines }) {
+  const findings = [];
+  if (lines.length <= 800 || addedLines.size < 15) return findings;
+
+  let addedEpochOrFlagCount = 0;
+  let firstFlagLine = 1;
+  for (const [lineNo, rawText] of addedLines.entries()) {
+    const t = stripStringsAndComments(rawText);
+    if (
+      /\b_(?:[a-zA-Z0-9_]*(?:Epoch|Generation|InFlight|Disposed|Locked|Pending|Guard))\b/.test(t) ||
+      /\bif\s*\(\s*!(?:mounted|ref\.mounted|context\.mounted)\b/.test(t)
+    ) {
+      if (addedEpochOrFlagCount === 0) firstFlagLine = lineNo;
+      addedEpochOrFlagCount += 1;
+    }
+  }
+
+  if (addedEpochOrFlagCount >= 2) {
+    findings.push({
+      severity: 'P1',
+      ruleId: 'FLR-PATCH-03',
+      file: filePath,
+      line: firstFlagLine,
+      message: `文件已达 ${lines.length} 行，本次又新增 ${addedEpochOrFlagCount} 处局部 epoch/flag/mounted 防御分支（疑似在巨型状态泥潭里继续打补丁）。`,
+      suggestion: '优先拆分独立状态机或租约/协调器对象，从源头收敛生命周期，禁止在超 800 行的大文件里持续叠加补丁。',
+    });
+  }
+  return findings;
+}
+
 /**
  * Pure deterministic analyzer for a single file's added lines + full text.
  */
@@ -832,6 +902,7 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
     findings.push(...detectResourceLeak({ filePath: normalized, fullText, lines, addedLines }));
     findings.push(...detectRequestStorm({ filePath: normalized, lines, addedLines }));
     findings.push(...detectPatchSmell({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectGiantFilePatching({ filePath: normalized, lines, addedLines }));
   }
 
   return findings;
