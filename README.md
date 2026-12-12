@@ -109,3 +109,18 @@ flutter-review-kit/
         ├── pre_commit_guard.mjs               # 第一道：1 秒确定性扫描脚本（零依赖）
         └── pre_commit_guard.test.mjs          # 脚本自带的单元测试（node --test）
 ```
+
+---
+
+## 参考与延伸阅读
+
+本工具的设计理念与防补丁机制参考了以下公开一手资料：
+
+- **Lauren Tan (`@poteto`)** — [X 原帖：Unstructured text is a liability](https://x.com/poteto/status/2128593148456898836) & [审计与剪枝实操 Prompt](https://x.com/poteto/status/2128595523787431957) & [AI Engineer 演讲：All Code Is Slop (Except Mine)](https://ai.engineer/code/2026/talks/lauren-tan)
+- **Paul Kuo（郭曜郎）** — [3,000 PRs a Month, But First: Lauren Tan on Turning Agent Mistakes into Checks](https://paulkuo.tw/en/articles/agent-mistakes-into-checks/)（信任倒金字塔与防补丁实践）
+- **隅田敦（Nowcast CTO）** — [コーディングエージェントのハーネスは自作せよ（このように）](https://zenn.dev/finatext/articles/5f8e8dc8a4bc41)（极简通用 Harness 与剥离业务仓库原则）
+- **Anthropic Engineering** — [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)（提交前持续验证、Fresh Context 与收敛机制）
+- **OpenAI Codex** — [Codex Code Review Guide](https://developers.openai.com/codex/guides/code-review)（P0/P1 严重度口径、Strict Diff Scope 与 No Findings 原则）
+- **Google Gemini Code Assist** — [Customize Gemini Code Assist with a style guide](https://developers.google.com/gemini-code-assist/docs/review-github-code)（高阈值过滤与忽略生成产物）
+- **Google Engineering Practices** — [What to look for in a code review](https://github.com/google/eng-practices/blob/master/review/reviewer/looking-for.md)
+- **Riverpod Official Docs** — [What's new in Riverpod 3.0](https://riverpod.dev/docs/whats_new) & [Migrating from 2.0 to 3.0](https://riverpod.dev/docs/3.0_migration)
