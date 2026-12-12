@@ -71,7 +71,7 @@ cd ~/flutter-review-kit && git pull
 
 所有发现只分两级：**`[P0]`（必须修，会出事故）** 和 **`[P1]`（重要隐患，建议提交前修）**。自动跳过 `*.g.dart`、`*.freezed.dart`、`*.gen.dart` 和 `third_party/**`。
 
-### 一、脚本 1 秒自动拦截的 20 类硬伤
+### 一、脚本 1 秒自动拦截的 22 类硬伤
 
 | 级别 | 检查项 | 通俗解释 |
 | :---: | :--- | :--- |
@@ -86,6 +86,8 @@ cd ~/flutter-review-kit && git pull
 | **P1** | 弱网连点重复跳路由 | `async` 方法 `await` 后直接 `context.push`/`go`/`Navigator.push` 且无防重锁，弱网连点会连续入栈多个页面 |
 | **P1** | 内存泄漏（未释放资源） | 新增 `Timer`、`StreamSubscription`/`.listen()`、`addObserver` 或控制器，但同文件未见配对 `cancel`/`dispose`/`removeObserver` |
 | **P1** | 进页/进房请求风暴 | 单个初始化方法内一口气并发/连续发 ≥ 5 个接口，提醒合并聚合接口或分级延迟加载 |
+| **P1** | JSON 数值强转崩溃风险 | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double`，后端返回字符串或 `null` 时线上直接崩溃 |
+| **P1** | 空 `setState(() {})` 强刷 | 写空 `setState(() {})` 靠外部可变字段硬刷整棵子树，掩盖状态流转问题 |
 | **P1** | 假修复 / 巨型文件叠补丁 | 在 `catch` 里只补一句 `debugPrint`/`Log.d` 糊弄、用 `Future.delayed()` 掩盖时序，或在 > 800 行的巨型文件里继续叠加 `epoch`/`flag`/`mounted` 补丁 |
 | **P1** | `await` 后直接改状态 | `async` 方法在 `await` 后直接用 `ref` / `state` / `Navigator`，缺少 `ref.mounted` / `context.mounted` 判断（Riverpod 3.x 会直接抛异常） |
 | **P1** | `build()` 里新建控制器 | 在 `Widget.build()` 里直接创建 `TextEditingController` / `ScrollController` / `FocusNode`，导致每次重绘都内存泄漏 |
@@ -102,7 +104,7 @@ cd ~/flutter-review-kit && git pull
 2. **Riverpod 3.x 隐蔽坑**：`autoDispose` 在异步提交中途被销毁导致丢回包；非幂等接口撞上 Riverpod 3.x 默认最多 10 次的自动重试；离屏暂停导致后台状态停更；断网误把现有页面清空成白屏。
 3. **音视频与直播资源打架**：退出旧页面时误把新页面刚接管的播放器/小窗停掉；切页面后后台预加载又把声音拉起来；相机、特效、PlatformView 没成对释放。
 4. **支付、登录与安全底线**：还没等服务端确认就本地先加余额/标成功；跳去微信/支付宝支付没给回调返回 App 时按钮永远卡在“支付中”；Token 过期刷新死循环或并发雪崩。
-5. **过度防御、空值误判与数据库升级**：到处写无意义的 `try/catch` 吞异常或冗余判空；把后端缺失的金额/佣金用 `?? 0` 掩盖成 `0`；改了本地数据库表结构却忘了升级版本号和迁移脚本。
+5. **过度防御、空值误判与 `unawaited` 隐患**：到处写无意义的 `try/catch` 吞异常或冗余判空；`unawaited(...)` 丢出异步任务不管成败；把后端缺失的金额/佣金用 `?? 0` 掩盖成 `0`；`dynamic` 逃逸；改了本地数据库表结构却忘了升级版本号和迁移脚本。
 6. **界面交互与无障碍**：没关掉系统默认水波纹/双下划线；弹窗打开时读屏软件还能点到底层内容；写死文字高度导致系统调大字体时文字被裁断。
 7. **拒绝“只打补丁不治本”（防 AI 刷指标式假修复） & “假测试”**：是不是为了消除审查提示而机械套一层 `if (!mounted)`、`try/catch`、`?? ''`、`Log.d` 或 `Future.delayed`，却不去查上游触发时机、生命周期或状态机根因？把修 Bug 的 `if` 删掉后，刚写的测试会不会真挂？有没有测乱序场景？
 

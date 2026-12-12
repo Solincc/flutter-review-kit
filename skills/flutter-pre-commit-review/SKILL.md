@@ -43,6 +43,7 @@ Inspect the exact diff (`git diff HEAD` + any untracked source files, or `git di
    - First-screen / refresh / filter / pagination requests missing an epoch/version check before committing state (including late `catch`/`finally` overwriting newer state or cursors).
    - Refresh and load-more running concurrently without mutual exclusion, or transient pagination failure setting `hasMore = false`.
    - Optimistic write rollback restoring an entire stale snapshot and clobbering newer metadata fetched in the meantime.
+   - `unawaited(...)` firing async mutations/requests without error handling or completion tracking, hiding failures or race conditions.
    - Missing re-entrancy / double-tap lock before async validation, submission, or route push; cross-account in-flight response leaking after logout/account switch.
 2. **`RIV` (Riverpod 3.x Runtime Traps)**:
    - `autoDispose` provider triggered via `ref.read(notifier)` for an async write/upload/submit without `ref.keepAlive()` (or active subscription), risking mid-flight disposal and lost response.
@@ -57,7 +58,7 @@ Inspect the exact diff (`git diff HEAD` + any untracked source files, or `git di
    - External payment app / multi-instance selector returning to foreground with no SDK callback leaving an in-flight lock stuck forever.
    - Token-refresh 401 concurrency lock missing, refresh failure triggering logout loops, or replayed request lacking a skip-refresh guard.
 5. **`DATA` (Over-defensiveness, Contract & Schema)**:
-   - Missing/nullable business values (e.g., money, commission, counts) silently coerced with `?? 0` or `?? ''` instead of preserving `null` / empty display semantics; redundant null-checks on non-nullable types or broad `try/catch` hiding real bugs.
+   - Missing/nullable business values (e.g., money, commission, counts) silently coerced with `?? 0` or `?? ''` instead of preserving `null` / empty display semantics; `dynamic` escaping or redundant null-checks/broad `try/catch` hiding real bugs.
    - Local DB schema modified without bumping `schemaVersion` + migration; cache keys missing account isolation.
 6. **`UI` (Interaction & Accessibility)**:
    - Unneutralized platform default ripple/underline/divider violating the repo's design system; cross-role design token misuse (e.g., spacing token used as radius/fontSize).

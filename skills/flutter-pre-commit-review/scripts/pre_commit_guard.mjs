@@ -427,7 +427,8 @@ function detectApiLoopInBuild({ filePath, lines, addedLines }) {
   const buildRe = /\bWidget\s+build\s*\([^)]*\)\s*\{/;
   const directApiCallRe =
     /\b(?:ref\.read\([^)]+\)\.(?:fetch|load|get|post|query|request|refresh)\w*\s*\(|ref\.(?:invalidate|refresh)\s*\()/;
-  const callbackStartRe = /\b(?:onPressed|onTap|onLongPress|onChanged|onSubmitted|onRefresh|builder)\s*:/;
+  const callbackStartRe =
+    /\b(?:onPressed|onTap|onLongPress|onChanged|onSubmitted|onRefresh|builder|addPostFrameCallback|_runAfterBuild)\s*[:(]|(?:\bref\.|\.\.)listen(?:Manual)?\s*\(/;
 
   for (let i = 0; i < lines.length; i += 1) {
     const clean = stripStringsAndComments(lines[i]);
@@ -441,8 +442,8 @@ function detectApiLoopInBuild({ filePath, lines, addedLines }) {
       const t = stripStringsAndComments(lines[k]);
       if (!directApiCallRe.test(t) || hasInlineSuppression(lines, k, 'FLR-API-LOOP')) continue;
 
-      // Skip if inside an inline event callback like `onPressed: () { ref.invalidate(...); }`
-      const nearAbove = lines.slice(Math.max(i + 1, k - 4), k + 1).map(stripStringsAndComments).join('\n');
+      // Skip if inside an inline event callback or ref.listen callback
+      const nearAbove = lines.slice(Math.max(i + 1, k - 12), k + 1).map(stripStringsAndComments).join('\n');
       if (callbackStartRe.test(nearAbove)) continue;
 
       findings.push({
@@ -536,7 +537,7 @@ function detectResourceLeak({ filePath, fullText, lines, addedLines }) {
     const idx = lineNo - 1;
     const t = stripStringsAndComments(rawText);
     if (!t || /\buse(?:TextEditing|Scroll|Animation|Tab|Page)?Controller\b/.test(t)) continue;
-    if (/\bref\.listen\s*\(/.test(t)) continue; // Riverpod ref.listen auto-disposes
+    if (/(?:\bref\.|\.\.)listen(?:Manual)?\s*\(/.test(t)) continue; // Riverpod ref.listen auto-disposes
     if (hasInlineSuppression(lines, idx, 'FLR-LEAK-01')) continue;
 
     for (const c of checks) {
@@ -726,6 +727,64 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
     if (!trimmed) continue;
 
     // FLR-UI-03 [P1]: Bare lint ignore without rationale
+    const ignoreMatch = /\/\/\s*ignore(?:_for_file)?:\s*(.+)$/.exec(trimmed);
+    if (ignoreMatch) {
+      const prevLine = idx > 0 ? lines[idx - 1].trim() : '';
+      const hasInlineReason = /(--|—|\s+原因[:：]|\s+because\b)/i.test(ignoreMatch[1]);
+      const hasPrevComment = prevLine.startsWith('//') && !prevLine.startsWith('// ignore');
+      if (!hasInlineReason && !hasPrevComment && !hasInlineSuppression(lines, idx, 'FLR-UI-03')) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-UI-03',
+          file: normalized,
+          line: lineNo,
+          message: '新增 Lint 抑制注释（ignore / ignore_for_file）未说明理由。',
+          suggestion: '优先修复 Lint；确需忽略请在上一行或注释末尾补充明确原因（如 `-- reason`）。',
+        });
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('//') || trimmed.startsWith('///') || trimmed.startsWith('*')) {
+      continue;
+    }
+
+    const codeOnly = stripLineComment(text);
+    const codeNoStrings = stripStringsAndComments(text);
+
+    // FLR-ASYNC-07 [P1]: Unsafe raw JSON / Map cast `['x'] as int/double`
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      /\[['"][^'"]+['"]\]\s+as\s+(?:int|double)\b/.test(codeOnly) &&
+      !hasInlineSuppression(lines, idx, 'FLR-ASYNC-07')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-ASYNC-07',
+        file: normalized,
+        line: lineNo,
+        message: '对 Map/JSON 字段直接使用 `as int` / `as double` 强转（后端返回 String、num 混用或 null 时线上必抛 TypeError）。',
+        suggestion: '请使用容错解析方法（如 num.tryParse / 类型安全转换器）处理后端数值字段。',
+      });
+    }
+
+    // FLR-PATCH-04 [P1]: Empty `setState(() {})` brute-force rebuild
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      /\bsetState\s*\(\s*\(\s*\)\s*\{\s*\}\s*\)/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-PATCH-04')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-PATCH-04',
+        file: normalized,
+        line: lineNo,
+        message: '出现空回调 `setState(() {})`（靠外部可变状态和强刷整棵子树掩盖状态流转问题）。',
+        suggestion: '请将变化的数据明确收敛到不可变 State 或 Riverpod 状态中，由数据驱动局部重建。',
+      });
+    }
     const ignoreMatch = /\/\/\s*ignore(?:_for_file)?:\s*(.+)$/.exec(trimmed);
     if (ignoreMatch) {
       const prevLine = idx > 0 ? lines[idx - 1].trim() : '';

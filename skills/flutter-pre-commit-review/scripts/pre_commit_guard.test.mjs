@@ -478,3 +478,49 @@ test('FLR-PATCH-03 [P1] warns when stacking new epoch/flag/mounted patches insid
   }).filter((f) => f.ruleId === 'FLR-PATCH-03' && f.severity === 'P1');
   assert.equal(findings.length, 1);
 });
+
+test('FLR-API-LOOP & FLR-LEAK-01 allow Riverpod ref.listen / cascade ..listen callbacks', () => {
+  const code = `
+class DemoPage extends ConsumerWidget {
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref
+      ..onDispose(() {})
+      ..listen(eventProvider, (_, next) {
+        ref.invalidate(membersProvider);
+      });
+    return const SizedBox();
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/live/presentation/page/demo_page.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  });
+  assert.equal(findings.filter((f) => f.ruleId === 'FLR-API-LOOP' || f.ruleId === 'FLR-LEAK-01').length, 0);
+});
+
+test('FLR-ASYNC-07 & FLR-PATCH-04 catch unsafe JSON numeric cast and empty setState(() {})', () => {
+  const code = `
+class OrderParser {
+  int parseAmount(Map<String, dynamic> json) => json['amount'] as int;
+}
+class BadWidgetState extends State<StatefulWidget> {
+  void refresh() {
+    setState(() {});
+  }
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+}
+`;
+  const ids = new Set(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/mall/data/order_parser.dart',
+      fullText: code,
+      addedLines: makeAddedMap(code),
+    }).map((f) => f.ruleId),
+  );
+  assert.ok(ids.has('FLR-ASYNC-07'));
+  assert.ok(ids.has('FLR-PATCH-04'));
+});
