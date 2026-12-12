@@ -264,8 +264,8 @@ function detectUnmountedAfterAwait({ filePath, lines, addedLines }) {
           ruleId: 'FLR-RIV-01',
           file: filePath,
           line: lineNo,
-          message: 'async 方法在 await 后直接访问 ref / state / Navigator / Dialog，缺少 mounted 守卫。',
-          suggestion: 'Riverpod 3.x 中销毁后访问 ref 会抛 UnmountedRefException；请在 await 后先检查 `if (!ref.mounted) return;` 或 `if (!context.mounted) return;`。',
+          message: 'async 方法在 await 后直接访问 ref / state / Navigator / Dialog，存在销毁后继续执行风险。',
+          suggestion: '先排查根因：为何任务在页面/Provider 销毁后仍未取消（是否缺 ref.onDispose/CancelToken 或应由 keepAlive/上层会话持有）；不要只为过检查而机械堆砌 if (!mounted) return。',
         });
       }
 
@@ -455,8 +455,8 @@ function detectUnthrottledAsyncNav({ filePath, lines, addedLines }) {
           ruleId: 'FLR-NAV-01',
           file: filePath,
           line: lineNo,
-          message: 'async 方法在 await 后直接执行路由 push/go 跳转，未检测到防连点互斥锁（弱网连续点击会重复入栈多个页面）。',
-          suggestion: '在首个 await 前加 `_isNavigating` / `isSubmitting` 互斥锁并在 `finally` 释放，或禁用按钮防重。',
+          message: 'async 方法在 await 后直接执行路由 push/go 跳转，未检测到防连点状态约束（弱网连续点击会重复入栈）。',
+          suggestion: '优先将按钮禁用/加载态直接绑定到控制器的异步状态（如 AsyncValue.isLoading），或在源头交互层统一防重，而非仅靠局部布尔锁打补丁。',
         });
       }
       if (/\bawait\b/.test(clean)) seenAwait = true;
@@ -788,7 +788,7 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
       });
     }
 
-    // FLR-DATA-03 [P1]: Empty catch block
+    // FLR-DATA-03 & FLR-PATCH-02 [P1]: Empty catch or token-logging catch (gaming the guard)
     if (isLibFile && /\bcatch\s*\([^)]*\)\s*\{/.test(codeNoStrings) && !hasInlineSuppression(lines, idx, 'FLR-DATA-03')) {
       const catchBody = extractBraceBody(lines, idx, codeNoStrings.indexOf('{'));
       if (catchBody !== null) {
@@ -803,7 +803,19 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
             file: normalized,
             line: lineNo,
             message: '检测到静默吞异常的空 catch 块。',
-            suggestion: '至少记录错误日志或映射为可恢复状态/Failure，禁止静默吞错。',
+            suggestion: '禁止仅靠加一句 Log.d 糊弄通过；请排查为何在此处捕获异常，按契约映射为 Failure/错误态或直接向上抛出。',
+          });
+        } else if (
+          !/\b(?:rethrow|throw\b|state\s*=|return\b|Log\.e\b|Log\.w\b|onError|completer\.completeError)/i.test(cleaned) &&
+          /^(?:Log\.d|Log\.i|debugPrint|print)\s*\([^;]*\);?$/.test(cleaned)
+        ) {
+          findings.push({
+            severity: 'P1',
+            ruleId: 'FLR-PATCH-02',
+            file: normalized,
+            line: lineNo,
+            message: 'catch 块仅有一句调试打印（疑似为过检查而敷衍补丁，依然吞掉了错误流转）。',
+            suggestion: '禁止用 debugPrint/Log.d 假装处理了异常；请真正暴露错误状态、记录错误级别日志并映射失败恢复路径。',
           });
         }
       }

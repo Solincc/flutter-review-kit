@@ -13,10 +13,11 @@ metadata:
 # Flutter Pre-Commit Review (P0 / P1 Only)
 
 > **Discipline** (synthesizing Anthropic, OpenAI Codex, Google Gemini, and @poteto):
-> 1. **Code over prose**: Every mechanically checkable defect is enforced by `pre_commit_guard.mjs` — NEVER waste tokens re-checking format, lints, generated files, or rules the script already covers.
-> 2. **Strict diff scope**: Audit ONLY uncommitted changes (staged + unstaged + untracked) or the requested `--base` range. Read full surrounding files and callers ONLY to confirm a finding. Never block on pre-existing debt.
+> 1. **Code over prose**: Every mechanically checkable defect is enforced by `pre_commit_guard.mjs` — NEVER waste tokens re-checking rules the script already covers.
+> 2. **Strict diff scope**: Audit ONLY uncommitted changes (or the requested `--base` range). Read full surrounding files and callers ONLY to confirm a finding. Never block on pre-existing debt.
 > 3. **Fresh context / cross-model**: Prefer running in a clean session (ideally a different model than the one that wrote the code).
 > 4. **Verify before reporting**: Confirm every suspected defect against actual file contents before reporting. Zero guessing from variable names.
+> 5. **Root-cause over band-aid**: NEVER silence a finding by wrapping it in `if (x == null) return;`, `if (!mounted) return;`, `try/catch`, `?? default`, `Future.delayed`, or `Log.d` just to make the guard green. Fix the upstream lifecycle, trigger timing, or state machine instead.
 
 ## Step 1: Run Deterministic Pre-Commit Guard First
 
@@ -62,7 +63,7 @@ Inspect the exact diff (`git diff HEAD` + any untracked source files, or `git di
    - Unneutralized platform default ripple/underline/divider violating the repo's design system; cross-role design token misuse (e.g., spacing token used as radius/fontSize).
    - Modal/drawer failing to isolate underlying screen-reader semantics (`ExcludeSemantics` / barrier) or fixed text heights clipping scaled system fonts.
 7. **`TEST` (Root-Cause Fix, Anti-Test-Theater & Absence Blindness)**:
-   - Band-aid check: is this change patching a symptom (`addPostFrameCallback`, `Future.delayed`, extra `if` workarounds, or duplicated state) instead of fixing the underlying state machine or lifecycle root cause?
+   - Anti-gaming / band-aid check: did the author (or AI) merely silence a linter/guard alert by adding defensive `if (!mounted)`, `try/catch`, `?? ''`, `Log.d`, or `Future.delayed` instead of fixing why the illegal state or timing race happens in the first place?
    - Mutation check: if the core fix condition were deleted, would the added test actually fail? Do async race fixes test out-of-order completion (`Completer` / `fake_async`) rather than happy-path order only?
    - Absence blindness: what MUST have been updated alongside this diff (error/empty state, caller, spec, migration) but is missing?
 

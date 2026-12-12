@@ -403,3 +403,23 @@ class SheetHelper {
   }).filter((f) => f.ruleId === 'FLR-PATCH-01' && f.severity === 'P1');
   assert.equal(findings.length, 1);
 });
+
+test('FLR-PATCH-02 [P1] catches token-logging catch blocks that silence errors with only Log.d/debugPrint', () => {
+  const tokenCatch = `
+class PayService {
+  Future<void> sync() async {
+    try {
+      await api.sync();
+    } catch (e) {
+      debugPrint('failed');
+    }
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/payment/pay_service.dart',
+    fullText: tokenCatch,
+    addedLines: makeAddedMap(tokenCatch),
+  }).filter((f) => f.ruleId === 'FLR-PATCH-02' && f.severity === 'P1');
+  assert.equal(findings.length, 1);
+});

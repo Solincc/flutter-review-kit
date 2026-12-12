@@ -86,7 +86,7 @@ cd ~/flutter-review-kit && git pull
 | **P1** | 弱网连点重复跳路由 | `async` 方法 `await` 后直接 `context.push`/`go`/`Navigator.push` 且无防重锁，弱网连点会连续入栈多个页面 |
 | **P1** | 内存泄漏（未释放资源） | 新增 `Timer`、`StreamSubscription`/`.listen()`、`addObserver` 或控制器，但同文件未见配对 `cancel`/`dispose`/`removeObserver` |
 | **P1** | 进页/进房请求风暴 | 单个初始化方法内一口气并发/连续发 ≥ 5 个接口，提醒合并聚合接口或分级延迟加载 |
-| **P1** | 延时“打补丁”异味 | 用 `Future.delayed()` 延时后再改状态或跳路由，用魔术时间掩盖真正时序根因 |
+| **P1** | 假修复 / 糊弄检查 | 在 `catch` 里只补一句 `debugPrint` / `Log.d` 糊弄空异常检查，或用 `Future.delayed()` 延时掩盖时序问题 |
 | **P1** | `await` 后直接改状态 | `async` 方法在 `await` 后直接用 `ref` / `state` / `Navigator`，缺少 `ref.mounted` / `context.mounted` 判断（Riverpod 3.x 会直接抛异常） |
 | **P1** | `build()` 里新建控制器 | 在 `Widget.build()` 里直接创建 `TextEditingController` / `ScrollController` / `FocusNode`，导致每次重绘都内存泄漏 |
 | **P1** | 空 `catch` 吞报错 | 写了空的 `catch {}`，线上报错悄无声息变白屏 |
@@ -104,7 +104,7 @@ cd ~/flutter-review-kit && git pull
 4. **支付、登录与安全底线**：还没等服务端确认就本地先加余额/标成功；跳去微信/支付宝支付没给回调返回 App 时按钮永远卡在“支付中”；Token 过期刷新死循环或并发雪崩。
 5. **过度防御、空值误判与数据库升级**：到处写无意义的 `try/catch` 吞异常或冗余判空；把后端缺失的金额/佣金用 `?? 0` 掩盖成 `0`；改了本地数据库表结构却忘了升级版本号和迁移脚本。
 6. **界面交互与无障碍**：没关掉系统默认水波纹/双下划线；弹窗打开时读屏软件还能点到底层内容；写死文字高度导致系统调大字体时文字被裁断。
-7. **只打补丁不治本 & “假测试”**：是不是用 `addPostFrameCallback`、`Future.delayed` 或层层 `if` 绕过症状而不修状态机/生命周期根因？把修 Bug 的 `if` 删掉后，刚写的测试会不会真挂？有没有测乱序场景？
+7. **拒绝“只打补丁不治本”（防 AI 刷指标式假修复） & “假测试”**：是不是为了消除审查提示而机械套一层 `if (!mounted)`、`try/catch`、`?? ''`、`Log.d` 或 `Future.delayed`，却不去查上游触发时机、生命周期或状态机根因？把修 Bug 的 `if` 删掉后，刚写的测试会不会真挂？有没有测乱序场景？
 
 ---
 
