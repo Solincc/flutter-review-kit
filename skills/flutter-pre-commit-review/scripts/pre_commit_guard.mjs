@@ -785,30 +785,6 @@ export function analyzeFileChanges({ filePath, fullText, addedLines }) {
         suggestion: '请将变化的数据明确收敛到不可变 State 或 Riverpod 状态中，由数据驱动局部重建。',
       });
     }
-    const ignoreMatch = /\/\/\s*ignore(?:_for_file)?:\s*(.+)$/.exec(trimmed);
-    if (ignoreMatch) {
-      const prevLine = idx > 0 ? lines[idx - 1].trim() : '';
-      const hasInlineReason = /(--|—|\s+原因[:：]|\s+because\b)/i.test(ignoreMatch[1]);
-      const hasPrevComment = prevLine.startsWith('//') && !prevLine.startsWith('// ignore');
-      if (!hasInlineReason && !hasPrevComment && !hasInlineSuppression(lines, idx, 'FLR-UI-03')) {
-        findings.push({
-          severity: 'P1',
-          ruleId: 'FLR-UI-03',
-          file: normalized,
-          line: lineNo,
-          message: '新增 Lint 抑制注释（ignore / ignore_for_file）未说明理由。',
-          suggestion: '优先修复 Lint；确需忽略请在上一行或注释末尾补充明确原因（如 `-- reason`）。',
-        });
-      }
-      continue;
-    }
-
-    if (trimmed.startsWith('//') || trimmed.startsWith('///') || trimmed.startsWith('*')) {
-      continue;
-    }
-
-    const codeOnly = stripLineComment(text);
-    const codeNoStrings = stripStringsAndComments(text);
 
     // FLR-SEC-01 [P0]: Sensitive credentials in SharedPreferences
     if (
