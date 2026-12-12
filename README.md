@@ -4,6 +4,8 @@
 
 支持 **Antigravity / Codex / Claude Code**，不污染目标项目文件，不劫持 `git commit` / `git push`，不拿格式和变量命名之类的废话烦你。
 
+> **推荐搭配（写前预防 + 提交前拦截）**：配合 [**`flutter-coding-kit`**](https://github.com/Solin-lucky/flutter-coding-kit)（`flutter-safe-coding`）从源头写对代码，再用本工具在提交前守门。两者通过「上下文分层 + 按需加载」协同工作，详情见 [多 Agent 上下文卫生与 Skill 分层指南](https://github.com/Solin-lucky/flutter-coding-kit/blob/main/docs/ai-context-hygiene-and-skills.md)。
+
 ---
 
 ## 为什么用它？
@@ -111,6 +113,14 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 6. **界面交互与无障碍**：未中和默认波纹/双下划线；弹窗打开时读屏穿透；写死文字高度导致大字号溢出。
 7. **跨平台差异（Android / iOS / Web / Desktop）**：权限与隐私描述是否双端对齐、Android 返回键 vs iOS 右滑返回一致收口、刘海屏/手势导航条与软键盘遮挡、原生插件在不支持平台的降级策略。
 8. **拒绝假修复 & 假测试**：禁止用机械防御掩盖上游根因；删掉修复条件后测试必须能挂；异步竞态须测乱序完成。
+
+---
+
+### 为什么 AI 审查不做成每次 `git commit` 自动强拦截？
+
+1. **零侵入**：不改动团队 `.husky` / `.git/hooks`，避免与仓库原有钩子冲突。
+2. **不卡 WIP 提交**：第一道 `flr-review` 脚本只需 1 秒（可按需挂本地 hook）；第二道 AI 深度审查耗时十数秒，保留给正式提交/PR 前按需触发更顺滑。
+3. **干净上下文（Isolate Reviewers）**：在刚写完代码的长会话里“顺手自审”容易出现确认偏误，准备提交时新开对话跑 `/flutter-review` 效果最好。
 
 ---
 
