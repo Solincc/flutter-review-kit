@@ -200,3 +200,32 @@ test('parseUnifiedDiffAddedLines parses multi-hunk unified diff accurately', () 
   assert.equal(parsed[0].addedLines.get(11), 'final a = 1;');
   assert.equal(parsed[0].addedLines.get(12), 'final b = 2;');
 });
+
+test('Project-local overrides under FLR_PROJECTS_DIR load extra_rules.md and execute extra_checks.sh', () => {
+  const dir = initTempGitRepo();
+  const overridesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-projects-'));
+  const prevEnv = process.env.FLR_PROJECTS_DIR;
+  process.env.FLR_PROJECTS_DIR = overridesRoot;
+
+  try {
+    const projectOverrideDir = path.join(overridesRoot, path.basename(dir));
+    fs.mkdirSync(projectOverrideDir, { recursive: true });
+    const rulesPath = path.join(projectOverrideDir, 'extra_rules.md');
+    const checksPath = path.join(projectOverrideDir, 'extra_checks.sh');
+    fs.writeFileSync(rulesPath, '# Local extra rule\n');
+    fs.writeFileSync(checksPath, '#!/usr/bin/env bash\necho "ERROR: local check failed" >&2\nexit 1\n');
+
+    const dartFile = path.join(dir, 'lib/main.dart');
+    fs.mkdirSync(path.dirname(dartFile), { recursive: true });
+    fs.writeFileSync(dartFile, 'void main() {}\n');
+
+    const report = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: true });
+    assert.equal(report.projectOverrides.length, 1);
+    assert.ok(report.findings.some((f) => f.ruleId === 'FLR-ARCH-01' && f.severity === 'P0'));
+  } finally {
+    if (prevEnv === undefined) delete process.env.FLR_PROJECTS_DIR;
+    else process.env.FLR_PROJECTS_DIR = prevEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(overridesRoot, { recursive: true, force: true });
+  }
+});

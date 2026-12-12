@@ -57,6 +57,16 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 ~/flutter-review-kit/uninstall.sh    # 随时一键卸载
 ```
 
+<details>
+<summary>进阶：为私有项目配置本地专属外挂规则（不入库、零污染）</summary>
+
+如果你想在不修改公司/私有项目仓库、也不污染本开源套件的前提下，给某个特定项目补充专属红线或联动项目自带脚本，只需在本机新建：
+
+- `~/.config/flr-projects/<项目目录名>/extra_rules.md`：写 ≤ 30 行的本项目核心红线，AI 审查时会自动优先加载它；
+- `~/.config/flr-projects/<项目目录名>/extra_checks.sh`：可执行脚本，跑 `flr-review` 时会自动联动执行并在失败时阻断。
+
+</details>
+
 ---
 
 ## 完整能力清单（4 大类 17 项自动规则 + 7 类 AI 深审）

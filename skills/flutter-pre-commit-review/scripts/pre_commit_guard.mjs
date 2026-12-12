@@ -13,6 +13,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -773,27 +774,46 @@ function discoverLocalContext(cwd, changedPaths) {
       if ([...featureNames].some((f) => spec.toLowerCase().includes(f))) relatedSpecs.push(`openspec/specs/${spec}/spec.md`);
     }
   }
-  return { localDocs, relatedSpecs: relatedSpecs.slice(0, 12) };
+  const projectDir = getProjectOverrideDir(cwd);
+  const extraRulesPath = path.join(projectDir, 'extra_rules.md');
+  const projectOverrides = fs.existsSync(extraRulesPath) ? [extraRulesPath] : [];
+  return { localDocs, relatedSpecs: relatedSpecs.slice(0, 12), projectOverrides };
+}
+
+function getProjectOverrideDir(repoRoot) {
+  const baseDir = process.env.FLR_PROJECTS_DIR || path.join(os.homedir(), '.config', 'flr-projects');
+  return path.join(baseDir, path.basename(path.resolve(repoRoot)));
 }
 
 function runOptionalRepoChecks(cwd) {
-  const script = path.join(cwd, 'tool', 'check_component_remote_reads.sh');
-  if (!fs.existsSync(script)) return [];
-  try {
-    execFileSync('bash', [script], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return [];
-  } catch (error) {
-    const out = String(error.stderr || error.stdout || '').trim();
-    const firstLine = out.split(/\r?\n/).find((l) => l.includes('ERROR:')) || out.slice(0, 240);
-    return [{
-      severity: 'P0',
-      ruleId: 'FLR-ARCH-01',
-      file: 'tool/check_component_remote_reads.sh',
-      line: 1,
-      message: `仓库组件逐项远端读取门禁失败：${firstLine}`,
-      suggestion: '将列表项/行级远端读取改为页面或会话控制器按页批量读取并注入纯展示组件。',
-    }];
+  const findings = [];
+  const runScript = (cmd, args, label, file) => {
+    try {
+      execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      const out = String(error.stderr || error.stdout || '').trim();
+      const firstLine = out.split(/\r?\n/).find((l) => /ERROR:|failed/i.test(l)) || out.split(/\r?\n/)[0] || out.slice(0, 240);
+      findings.push({
+        severity: 'P0',
+        ruleId: 'FLR-ARCH-01',
+        file,
+        line: 1,
+        message: `${label}失败：${firstLine}`,
+        suggestion: '请修复上述项目门禁报错后再提交。',
+      });
+    }
+  };
+
+  const remoteScript = path.join(cwd, 'tool', 'check_component_remote_reads.sh');
+  if (fs.existsSync(remoteScript)) {
+    runScript('bash', [remoteScript], '仓库组件逐项远端读取门禁', 'tool/check_component_remote_reads.sh');
   }
+
+  const extraChecks = path.join(getProjectOverrideDir(cwd), 'extra_checks.sh');
+  if (fs.existsSync(extraChecks)) {
+    runScript('bash', [extraChecks], '本地项目外挂门禁', extraChecks);
+  }
+  return findings;
 }
 
 function collectUntrackedEntries(repoRoot) {
@@ -898,7 +918,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
   if (runRepoChecks && hasLogicChanges) findings.push(...runOptionalRepoChecks(repoRoot));
 
   const riskTier = l3Hits.length > 0 ? 'L3' : hasLogicChanges ? 'L2' : 'L1';
-  const { localDocs, relatedSpecs } = discoverLocalContext(repoRoot, changedPaths);
+  const { localDocs, relatedSpecs, projectOverrides } = discoverLocalContext(repoRoot, changedPaths);
 
   return {
     repoRoot,
@@ -912,6 +932,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     triggeredDomains: [...triggeredDomains].sort(),
     localDocs,
     relatedSpecs,
+    projectOverrides,
     summary: {
       p0: findings.filter((f) => f.severity === 'P0').length,
       p1: findings.filter((f) => f.severity === 'P1').length,
