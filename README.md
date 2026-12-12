@@ -1,6 +1,6 @@
 # Flutter Pre-Commit Review Kit
 
-一套**完全脱敏、跨 Agent、提交前运行指令驱动**的 Flutter / Dart（Riverpod 3.x + Clean Architecture）代码审查工具包。
+一套**开箱即用、跨 Agent、提交前运行指令驱动**的 Flutter / Dart（Riverpod 3.x + Clean Architecture）代码审查工具包。
 
 > **核心理念**：不劫持 `git push`，不在仓库里堆砌几百行无人读的 Markdown 教条——**在每次 `git commit` 之前主动运行一条审查指令**，先用确定性代码把所有可机械判定的 `[P0]`/`[P1]` 高危问题秒级扫出，再让干净上下文的 Agent 只审查“代码拦不住的 7 类高危语义判断”。
 
@@ -39,39 +39,44 @@ flutter-review-kit/
 
 ## 快速开始
 
-### 1. 上传到你的个人 GitHub（推荐 Private）
+> **环境要求**：Node.js `>= 22`、Git `>= 2.30`（零第三方 npm 依赖）。
+
+### 1. 克隆仓库到本地
 
 ```bash
+git clone https://github.com/Solin-lucky/flutter-review-kit.git ~/flutter-review-kit
 cd ~/flutter-review-kit
-git init -b main
-git add -A
-git commit -m "feat: initialize flutter pre-commit review kit"
-git remote add origin https://github.com/Solin-lucky/flutter-review-kit.git
-git push -u origin main
 ```
 
-### 2. 在本机安装（零仓库侵入，不改任何项目文件）
+### 2. 一键安装（零仓库侵入，不修改任何目标项目文件）
 
 **macOS / Linux：**
 ```bash
-~/flutter-review-kit/install.sh
+./install.sh
 ```
-安装完成后获得：
-- 三端共享同一份 Skill 软链：**Antigravity**（`~/.agents/skills/`）、**Codex**（`~/.codex/skills/`）、**Claude Code**（`~/.claude/skills/` + `/flutter-review` 命令）；
-- 终端快捷命令 **`flr-review`**（位于 `~/.local/bin/flr-review`）。
 
 **Windows (PowerShell)：**
 ```powershell
 .\install.ps1
 ```
 
-### 3. 在另一台电脑（如公司电脑）同步
+安装完成后，你的本机将同时获得：
+- **三端 Agent 共享同一份 Skill 软链接**：
+  - **Antigravity**：`~/.agents/skills/flutter-pre-commit-review`
+  - **Codex**：`~/.codex/skills/flutter-pre-commit-review`
+  - **Claude Code**：`~/.claude/skills/flutter-pre-commit-review` + `/flutter-review` 斜杠命令
+- **终端快捷指令 `flr-review`**（位于 `~/.local/bin/flr-review`，若终端提示找不到，将 `export PATH="$HOME/.local/bin:$PATH"` 加入 `~/.zshrc` / `~/.bashrc` 即可）。
+
+### 3. 日常更新与多设备同步
+
+由于三端均通过软链接指向本目录，后续更新规则或同步多台电脑只需拉取最新代码，**即刻生效、无需重装**：
 
 ```bash
-git clone https://github.com/Solin-lucky/flutter-review-kit.git ~/flutter-review-kit
-~/flutter-review-kit/install.sh
+cd ~/flutter-review-kit
+git pull
 ```
-后续任一台更新规则并推送，另一台 `cd ~/flutter-review-kit && git pull` 即刻生效，无需重装。
+
+> 若目标环境无法访问 GitHub，可在已联网机器执行 `./pack.sh` 生成 < 20 KB 的离线压缩包，拷贝解压后运行 `./install.sh` 即可。
 
 ---
 
