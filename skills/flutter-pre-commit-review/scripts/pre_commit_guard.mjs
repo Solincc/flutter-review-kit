@@ -1,0 +1,941 @@
+#!/usr/bin/env node
+/**
+ * Layer 1 Deterministic Pre-Commit Guard (P0 / P1 only) for Flutter/Dart repositories.
+ * Zero external npm dependencies (requires Node.js >= 22).
+ *
+ * Design principles:
+ * - @poteto: move every mechanically enforceable rule into code, not prose.
+ * - OpenAI Codex: strict [P0] / [P1] severity levels, strict diff scope, "No findings." when clean.
+ * - Anthropic & Gemini: ignore generated files, high precision on changed hunks only.
+ *
+ * Usage:
+ *   flr-review                         # Default: scan uncommitted workspace (staged + unstaged + untracked)
+ *   flr-review --staged                # Scan staged index only (right before git commit)
+ *   flr-review --base <ref> [--head H] # Scan branch/PR range against base ref
+ *   flr-review --json                  # Structured JSON output for Agent Skills
+ *   flr-review --no-repo-checks        # Skip optional repo-local extra scripts
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+const GENERATED_PATTERNS = [
+  /\.g\.dart$/i,
+  /\.freezed\.dart$/i,
+  /\.gen\.dart$/i,
+  /(^|\/)generated\//i,
+  /(^|\/)gen\//i,
+  /^third_party\//i,
+  /^build\//i,
+  /^\.dart_tool\//i,
+];
+
+const ALLOWLIST_PATTERN = /(allowlist|baseline)\.(txt|tsv|json|ya?ml)$/i;
+
+const HIGH_RISK_L3_PATTERNS = [
+  /core\/network\//i,
+  /core\/storage\/database\//i,
+  /core\/services\//i,
+  /(payment|pay_|checkout|wallet|iap|billing|balance)/i,
+  /(auth|token|login|session)/i,
+  /(live|rtc|webrtc|surface|player|audio|video_session)/i,
+  /uikit\/uikit\.dart$/i,
+  /^\.cnb\.yml$/i,
+  /^\.github\/workflows\//i,
+  /^scripts\//i,
+  /^tool\//i,
+  /^pubspec\.yaml$/i,
+  ALLOWLIST_PATTERN,
+];
+
+const DOMAIN_PATH_RULES = [
+  { domain: 'ASYNC', pattern: /(controller|notifier|provider|cubit|bloc|pagination|feed|list|search|collection|repository)/i },
+  { domain: 'RIV', pattern: /(provider|notifier|controller|page|widget|sheet|view)\.dart$/i },
+  { domain: 'MEDIA', pattern: /(live|video|drama|player|audio|surface|webrtc|rtc|camera|scanner|effect|pag|vap)/i },
+  { domain: 'PAY_AUTH', pattern: /(pay|payment|order|checkout|wallet|recharge|iap|balance|auth|token|login|account|security|privacy)/i },
+  { domain: 'DATA', pattern: /(\/data\/|\/domain\/|dto|mapper|model|repository|datasource|database|drift|cache|api)/i },
+  { domain: 'UI', pattern: /(uikit|\/widgets\/|\/pages\/|sheet|dialog|drawer|theme|token|style)/i },
+  { domain: 'TEST', pattern: /(^test\/|controller|notifier|repository|service|payment|auth|live)/i },
+];
+
+export function isGeneratedPath(filePath) {
+  const normalized = filePath.replaceAll('\\', '/');
+  return GENERATED_PATTERNS.some((re) => re.test(normalized));
+}
+
+export function isNonLogicDocPath(filePath) {
+  const normalized = filePath.replaceAll('\\', '/');
+  return (
+    /\.(md|txt|rst|arb|png|jpg|jpeg|webp|svg|gif|ico|json)$/i.test(normalized) &&
+    !ALLOWLIST_PATTERN.test(normalized) &&
+    !/package\.json$/i.test(normalized)
+  );
+}
+
+export function runGit(args, cwd) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+export function tryGit(args, cwd) {
+  try {
+    return runGit(args, cwd).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function parseUnifiedDiffAddedLines(diffText) {
+  const files = [];
+  let current = null;
+  let newLineNum = 0;
+
+  for (const rawLine of diffText.split(/\r?\n/)) {
+    if (rawLine.startsWith('diff --git ')) {
+      current = null;
+      continue;
+    }
+    if (rawLine.startsWith('+++ ')) {
+      const target = rawLine.slice(4).trim();
+      if (target === '/dev/null') {
+        current = null;
+      } else {
+        const cleanPath = target.startsWith('b/') ? target.slice(2) : target;
+        current = { filePath: cleanPath, addedLines: new Map() };
+        files.push(current);
+      }
+      continue;
+    }
+    if (!current) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+    if (hunk) {
+      newLineNum = Number.parseInt(hunk[1], 10);
+      continue;
+    }
+    if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
+      current.addedLines.set(newLineNum, rawLine.slice(1));
+      newLineNum += 1;
+    } else if (!rawLine.startsWith('-')) {
+      newLineNum += 1;
+    }
+  }
+  return files;
+}
+
+function stripLineComment(line) {
+  let quote = '';
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = i + 1 < line.length ? line[i + 1] : '';
+    if (!quote && ch === '/' && next === '/') {
+      return line.slice(0, i);
+    }
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return line;
+}
+
+function stripStringsAndComments(line) {
+  return stripLineComment(line).replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '""');
+}
+
+function hasInlineSuppression(lines, lineIdx, ruleId) {
+  const current = lines[lineIdx] ?? '';
+  const prev = lineIdx > 0 ? lines[lineIdx - 1] : '';
+  const re = new RegExp(`flr-ignore:\\s*${ruleId}\\s+\\S+`, 'i');
+  return re.test(current) || re.test(prev);
+}
+
+function extractBraceBody(lines, startLineIdx, openBraceColInStartLine) {
+  let depth = 0;
+  let started = false;
+  const chunks = [];
+  const maxEnd = Math.min(lines.length, startLineIdx + 30);
+
+  for (let i = startLineIdx; i < maxEnd; i += 1) {
+    const text = stripStringsAndComments(lines[i]);
+    const startCol = i === startLineIdx ? Math.max(0, openBraceColInStartLine) : 0;
+    for (let c = startCol; c < text.length; c += 1) {
+      const ch = text[c];
+      if (ch === '{') {
+        depth += 1;
+        if (!started) {
+          started = true;
+          continue;
+        }
+      } else if (ch === '}') {
+        depth -= 1;
+        if (started && depth === 0) {
+          return chunks.join('');
+        }
+      }
+      if (started) chunks.push(ch);
+    }
+    if (started) chunks.push('\n');
+  }
+  return null;
+}
+
+function findEnclosingBlockEnd(lines, startLineIdx, openCol) {
+  let depth = 0;
+  let endIdx = startLineIdx;
+  for (let j = startLineIdx; j < lines.length; j += 1) {
+    const t = stripStringsAndComments(lines[j]);
+    const from = j === startLineIdx ? openCol : 0;
+    for (let c = from; c < t.length; c += 1) {
+      if (t[c] === '{') depth += 1;
+      else if (t[c] === '}') depth -= 1;
+    }
+    endIdx = j;
+    if (depth <= 0) break;
+  }
+  return endIdx;
+}
+
+function detectUnmountedAfterAwait({ filePath, lines, addedLines }) {
+  const findings = [];
+  const fullText = lines.join('\n');
+  const isStatefulOrRiverpod =
+    /\b(Notifier|AsyncNotifier|StreamNotifier|AutoDispose|State<|ConsumerState<|ConsumerStatefulWidget|WidgetRef|Ref\b|@riverpod)\b/.test(
+      fullText,
+    );
+  if (!isStatefulOrRiverpod) return findings;
+
+  const reportedLines = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const cleanHeader = stripStringsAndComments(lines[i]);
+    if (!/\basync\s*\{/.test(cleanHeader)) continue;
+    const openCol = cleanHeader.indexOf('{', cleanHeader.indexOf('async'));
+    if (openCol < 0) continue;
+
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+    let hasAddedInBlock = false;
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      if (addedLines.has(k + 1)) {
+        hasAddedInBlock = true;
+        break;
+      }
+    }
+    if (!hasAddedInBlock) continue;
+
+    let seenAwait = false;
+    let mountedGuarded = false;
+
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      const clean = stripStringsAndComments(lines[k]);
+      const lineNo = k + 1;
+
+      if (/\b(?:ref\.mounted|context\.mounted|!\s*mounted|\bmounted\b)\b/.test(clean)) {
+        mountedGuarded = true;
+      }
+
+      const usesPostAwaitApi =
+        /\bref\.(?:read|invalidate|refresh|listen|watch)\s*\(/.test(clean) ||
+        /\bstate\s*=/.test(clean) ||
+        /\b(?:Navigator\.of|Navigator\.push|Navigator\.pop|showDialog|showModalBottomSheet|ScaffoldMessenger\.of)\s*\(/.test(
+          clean,
+        );
+
+      if (
+        seenAwait &&
+        !mountedGuarded &&
+        usesPostAwaitApi &&
+        addedLines.has(lineNo) &&
+        !reportedLines.has(lineNo) &&
+        !hasInlineSuppression(lines, k, 'FLR-RIV-01')
+      ) {
+        reportedLines.add(lineNo);
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-RIV-01',
+          file: filePath,
+          line: lineNo,
+          message: 'async 方法在 await 后直接访问 ref / state / Navigator / Dialog，缺少 mounted 守卫。',
+          suggestion: 'Riverpod 3.x 中销毁后访问 ref 会抛 UnmountedRefException；请在 await 后先检查 `if (!ref.mounted) return;` 或 `if (!context.mounted) return;`。',
+        });
+      }
+
+      if (/\bawait\b/.test(clean)) {
+        seenAwait = true;
+        mountedGuarded = false;
+      }
+    }
+  }
+  return findings;
+}
+
+function detectRefWatchInLifecycleOrCallback({ filePath, lines, addedLines }) {
+  const findings = [];
+  const reported = new Set();
+
+  // 1. Inside initState / dispose / didUpdateWidget blocks
+  const lifecycleRe = /\b(?:void\s+)?(initState|dispose|didUpdateWidget)\s*\([^)]*\)\s*(?:async\s*)?\{/;
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripStringsAndComments(lines[i]);
+    const m = lifecycleRe.exec(clean);
+    if (!m) continue;
+    const openCol = clean.indexOf('{', m.index);
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      const lineNo = k + 1;
+      if (!addedLines.has(lineNo) || reported.has(lineNo)) continue;
+      if (/\bref\.watch\s*\(/.test(stripStringsAndComments(lines[k])) && !hasInlineSuppression(lines, k, 'FLR-RIV-06')) {
+        reported.add(lineNo);
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-RIV-06',
+          file: filePath,
+          line: lineNo,
+          message: `在 ${m[1]}() 生命周期方法中误用 ref.watch()（会导致异常或非法订阅）。`,
+          suggestion: '生命周期与事件回调中必须使用 ref.read()，严禁使用 ref.watch()。',
+        });
+      }
+    }
+  }
+
+  // 2. Inside onPressed / onTap / onLongPress / onChanged callback blocks
+  const callbackRe = /\b(onPressed|onTap|onLongPress|onChanged|onSubmitted)\s*:\s*(?:\([^)]*\)\s*(?:async\s*)?\{|\([^)]*\)\s*(?:async\s*)?=>)/;
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripStringsAndComments(lines[i]);
+    const m = callbackRe.exec(clean);
+    if (!m) continue;
+    const lineNo = i + 1;
+    // Arrow callback on same line
+    if (clean.includes('=>')) {
+      if (addedLines.has(lineNo) && !reported.has(lineNo) && /\bref\.watch\s*\(/.test(clean) && !hasInlineSuppression(lines, i, 'FLR-RIV-06')) {
+        reported.add(lineNo);
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-RIV-06',
+          file: filePath,
+          line: lineNo,
+          message: `在 ${m[1]} 回调中误用 ref.watch()。`,
+          suggestion: '事件回调中应使用 ref.read()，严禁使用 ref.watch()。',
+        });
+      }
+      continue;
+    }
+    const openCol = clean.indexOf('{', m.index);
+    if (openCol < 0) continue;
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+    for (let k = i; k <= endIdx; k += 1) {
+      const ln = k + 1;
+      if (!addedLines.has(ln) || reported.has(ln)) continue;
+      if (/\bref\.watch\s*\(/.test(stripStringsAndComments(lines[k])) && !hasInlineSuppression(lines, k, 'FLR-RIV-06')) {
+        reported.add(ln);
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-RIV-06',
+          file: filePath,
+          line: ln,
+          message: `在 ${m[1]} 回调中误用 ref.watch()。`,
+          suggestion: '事件回调中应使用 ref.read()，严禁使用 ref.watch()。',
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
+function detectControllerAllocInBuild({ filePath, lines, addedLines }) {
+  const findings = [];
+  const buildRe = /\bWidget\s+build\s*\([^)]*\)\s*\{/;
+  const allocRe = /\b(?:TextEditingController|ScrollController|AnimationController|TabController|PageController|FocusNode)\s*\(/;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripStringsAndComments(lines[i]);
+    if (!buildRe.test(clean)) continue;
+    const openCol = clean.indexOf('{', clean.indexOf('build'));
+    const endIdx = findEnclosingBlockEnd(lines, i, openCol);
+    for (let k = i + 1; k <= endIdx; k += 1) {
+      const lineNo = k + 1;
+      if (!addedLines.has(lineNo)) continue;
+      const t = stripStringsAndComments(lines[k]);
+      // Allow Flutter Hooks `useTextEditingController` / `useScrollController` etc. (already doesn't match word boundary)
+      if (allocRe.test(t) && !hasInlineSuppression(lines, k, 'FLR-PERF-01')) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-PERF-01',
+          file: filePath,
+          line: lineNo,
+          message: '在 Widget.build() 内直接实例化 Controller / FocusNode（每次重建都会泄露旧实例并丢失焦点/滚动状态）。',
+          suggestion: '移至 State.initState() 并配对 dispose()，或在 HookWidget 中改用 useTextEditingController / useScrollController 等 Hook。',
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+/**
+ * Pure deterministic analyzer for a single file's added lines + full text.
+ */
+export function analyzeFileChanges({ filePath, fullText, addedLines }) {
+  const findings = [];
+  const normalized = filePath.replaceAll('\\', '/');
+  const lines = fullText.split(/\r?\n/);
+
+  // 1. FLR-GEN-01 [P0]: Temporary / backup / real env files
+  if (
+    /\.(bak|orig|tmp)$/i.test(normalized) ||
+    /^reviews\//i.test(normalized) ||
+    /(^|\/)\.env\.(dev|pre|prod|local|staging)$/i.test(normalized)
+  ) {
+    findings.push({
+      severity: 'P0',
+      ruleId: 'FLR-GEN-01',
+      file: normalized,
+      line: 1,
+      message: '检测到临时备份、评审草稿或真实环境配置文件，严禁提交。',
+      suggestion: '移出本次提交，环境配置模板仅维护 .env.example。',
+    });
+    return findings;
+  }
+
+  // 2. FLR-GATE-01 [P0]: Allowlist / baseline expansion
+  if (ALLOWLIST_PATTERN.test(normalized)) {
+    const addedEntries = [];
+    for (const [lineNo, text] of addedLines.entries()) {
+      const trimmed = text.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
+      addedEntries.push(lineNo);
+    }
+    if (addedEntries.length > 0) {
+      if (normalized.endsWith('.json')) {
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-GATE-01',
+          file: normalized,
+          line: addedEntries[0],
+          message: `向 JSON 白名单/基线文件新增 ${addedEntries.length} 行豁免配置。`,
+          suggestion: '优先修复根因而非扩白名单；确属合规例外须附规格依据、退出条件并经审批。',
+        });
+      } else {
+        for (const lineNo of addedEntries) {
+          findings.push({
+            severity: 'P0',
+            ruleId: 'FLR-GATE-01',
+            file: normalized,
+            line: lineNo,
+            message: '向质量白名单/基线文件新增豁免条目。',
+            suggestion: '优先修复根因而非扩白名单；确属合规例外须附规格依据、退出条件并经审批。',
+          });
+        }
+      }
+    }
+    return findings;
+  }
+
+  if (isGeneratedPath(normalized) || !normalized.endsWith('.dart')) {
+    return findings;
+  }
+
+  const isTestFile =
+    normalized.startsWith('test/') || normalized.startsWith('integration_test/') || normalized.endsWith('_test.dart');
+  if (isTestFile) return findings;
+
+  const isDemoFile =
+    normalized.includes('/uikit/demo/') || normalized.endsWith('_demo.dart') || normalized.endsWith('_mock_data.dart');
+  const isLibFile = normalized.startsWith('lib/');
+  const isPresentationOrDomain =
+    isLibFile && (normalized.includes('/presentation/') || normalized.includes('/domain/'));
+
+  for (const [lineNo, text] of addedLines.entries()) {
+    const idx = lineNo - 1;
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+
+    // FLR-UI-03 [P1]: Bare lint ignore without rationale
+    const ignoreMatch = /\/\/\s*ignore(?:_for_file)?:\s*(.+)$/.exec(trimmed);
+    if (ignoreMatch) {
+      const prevLine = idx > 0 ? lines[idx - 1].trim() : '';
+      const hasInlineReason = /(--|—|\s+原因[:：]|\s+because\b)/i.test(ignoreMatch[1]);
+      const hasPrevComment = prevLine.startsWith('//') && !prevLine.startsWith('// ignore');
+      if (!hasInlineReason && !hasPrevComment && !hasInlineSuppression(lines, idx, 'FLR-UI-03')) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-UI-03',
+          file: normalized,
+          line: lineNo,
+          message: '新增 Lint 抑制注释（ignore / ignore_for_file）未说明理由。',
+          suggestion: '优先修复 Lint；确需忽略请在上一行或注释末尾补充明确原因（如 `-- reason`）。',
+        });
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('//') || trimmed.startsWith('///') || trimmed.startsWith('*')) {
+      continue;
+    }
+
+    const codeOnly = stripLineComment(text);
+    const codeNoStrings = stripStringsAndComments(text);
+
+    // FLR-SEC-01 [P0]: Sensitive credentials in SharedPreferences
+    if (
+      isLibFile &&
+      !/secure/i.test(codeOnly) &&
+      /\.(setString|setStringList)\s*\(/.test(codeOnly) &&
+      /['"][^'"]*(?:access_?token|refresh_?token|auth_?token|token|password|passwd|secret|private_?key|auth_?code)[^'"]*['"]/i.test(
+        codeOnly,
+      ) &&
+      !hasInlineSuppression(lines, idx, 'FLR-SEC-01')
+    ) {
+      findings.push({
+        severity: 'P0',
+        ruleId: 'FLR-SEC-01',
+        file: normalized,
+        line: lineNo,
+        message: '将敏感凭证（Token/密码/密钥）写入明文键值存储（SharedPreferences）。',
+        suggestion: '敏感凭证必须使用 FlutterSecureStorage 持久化。',
+      });
+    }
+
+    // FLR-PAY-03 [P0]: Hardcoded sandbox=true without debug guard
+    if (
+      isLibFile &&
+      /\b\w*sandbox\w*\s*[:=]\s*true\b/i.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-PAY-03')
+    ) {
+      const windowText = lines.slice(Math.max(0, idx - 6), Math.min(lines.length, idx + 2)).join('\n');
+      if (!/\b(kDebugMode|assert\s*\(|developerMode|devMode)\b/i.test(windowText)) {
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-PAY-03',
+          file: normalized,
+          line: lineNo,
+          message: '沙箱（sandbox）标志硬编码为 true 且附近缺少 Debug/开发者模式守卫。',
+          suggestion: '沙箱开关必须受 kDebugMode 与显式开发者开关共同保护，防止泄漏到正式包。',
+        });
+      }
+    }
+
+    // FLR-DATA-02 [P0]: Production Mock / Fake leftover
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      !hasInlineSuppression(lines, idx, 'FLR-DATA-02') &&
+      (/\b(?:useMock|enableMock|kEnableMock|isMockEnabled)\s*[:=]\s*true\b/i.test(codeNoStrings) ||
+        /\b(?:Mock|Fake)[A-Z][A-Za-z0-9_]*(?:Repository|DataSource|Service|Api|Client)\s*\(/.test(codeNoStrings))
+    ) {
+      findings.push({
+        severity: 'P0',
+        ruleId: 'FLR-DATA-02',
+        file: normalized,
+        line: lineNo,
+        message: '生产代码路径新增默认开启的 Mock 开关或 Mock/Fake 实现。',
+        suggestion: '请移除生产路径的 Mock 残留，仅保留在 test/ 或 demo/ 中。',
+      });
+    }
+
+    // FLR-LOG-01 [P1]: Raw print() in production lib/
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      /(?:^|[^\w.])print\s*\(/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-LOG-01')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-LOG-01',
+        file: normalized,
+        line: lineNo,
+        message: '生产代码中新增原生 print() 调用。',
+        suggestion: '请改用项目统一日志工具（如 Log.d / Log.e），并注意脱敏。',
+      });
+    }
+
+    // FLR-DATA-01 [P1]: Raw Map in Presentation / Domain
+    if (
+      isPresentationOrDomain &&
+      /\bMap\s*<\s*String\s*,\s*(?:dynamic|Object\?)\s*>/.test(codeNoStrings) &&
+      !/\b(?:fromJson|toJson)\b/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-DATA-01')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-DATA-01',
+        file: normalized,
+        line: lineNo,
+        message: 'Presentation / Domain 层新增 raw Map（Map<String, dynamic|Object?>）契约。',
+        suggestion: '接口与缓存响应应在 Data 边界转为强类型 DTO / Domain Entity，禁止 raw Map 透传。',
+      });
+    }
+
+    // FLR-UI-03 [P1]: findChildIndexCallback crash hazard
+    if (
+      isLibFile &&
+      /\bfindChildIndexCallback\s*:/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-UI-03')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-UI-03',
+        file: normalized,
+        line: lineNo,
+        message: '新增 findChildIndexCallback 回调（瀑布流/Sliver 中易触发空断言崩溃）。',
+        suggestion: '请确认 key 严格唯一且不会返回越界索引，或评估移除该回调。',
+      });
+    }
+
+    // FLR-DATA-03 [P1]: Empty catch block
+    if (isLibFile && /\bcatch\s*\([^)]*\)\s*\{/.test(codeNoStrings) && !hasInlineSuppression(lines, idx, 'FLR-DATA-03')) {
+      const catchBody = extractBraceBody(lines, idx, codeNoStrings.indexOf('{'));
+      if (catchBody !== null) {
+        const cleaned = catchBody
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/[^\n]*/g, '')
+          .trim();
+        if (cleaned.length === 0) {
+          findings.push({
+            severity: 'P1',
+            ruleId: 'FLR-DATA-03',
+            file: normalized,
+            line: lineNo,
+            message: '检测到静默吞异常的空 catch 块。',
+            suggestion: '至少记录错误日志或映射为可恢复状态/Failure，禁止静默吞错。',
+          });
+        }
+      }
+    }
+  }
+
+  // Block-scoped deterministic rules for non-demo production lib/ Dart files
+  if (isLibFile && !isDemoFile) {
+    findings.push(...detectUnmountedAfterAwait({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectRefWatchInLifecycleOrCallback({ filePath: normalized, lines, addedLines }));
+    findings.push(...detectControllerAllocInBuild({ filePath: normalized, lines, addedLines }));
+  }
+
+  return findings;
+}
+
+function readTargetFileContent({ cwd, mode, headRef, filePath }) {
+  if (mode === 'uncommitted') {
+    const abs = path.join(cwd, filePath);
+    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
+  }
+  const spec = mode === 'staged' ? `:0:${filePath}` : `${headRef}:${filePath}`;
+  return tryGit(['show', spec], cwd);
+}
+
+function discoverLocalContext(cwd, changedPaths) {
+  const localDocs = [];
+  for (const doc of ['REVIEW.md', 'AGENTS.md', 'CONTRIBUTING.md', 'CLEAN_ARCHITECTURE.md']) {
+    if (fs.existsSync(path.join(cwd, doc))) localDocs.push(doc);
+  }
+
+  const featureNames = new Set();
+  for (const p of changedPaths) {
+    const m = /features\/([^/]+)\//.exec(p);
+    if (m) featureNames.add(m[1].toLowerCase());
+  }
+
+  const relatedSpecs = [];
+  const specsDir = path.join(cwd, 'openspec', 'specs');
+  if (fs.existsSync(specsDir)) {
+    const allSpecs = fs.readdirSync(specsDir).filter((name) => !name.startsWith('.') && name !== 'README.md');
+    for (const spec of allSpecs) {
+      const lower = spec.toLowerCase();
+      if ([...featureNames].some((feat) => lower.includes(feat))) {
+        relatedSpecs.push(`openspec/specs/${spec}/spec.md`);
+      }
+    }
+  }
+  return { localDocs, relatedSpecs: relatedSpecs.slice(0, 12) };
+}
+
+function runOptionalRepoChecks(cwd) {
+  const extraFindings = [];
+  const remoteReadScript = path.join(cwd, 'tool', 'check_component_remote_reads.sh');
+  if (fs.existsSync(remoteReadScript)) {
+    try {
+      execFileSync('bash', [remoteReadScript], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const out = String(error.stderr || error.stdout || '').trim();
+      const firstLine = out.split(/\r?\n/).find((l) => l.includes('ERROR:')) || out.slice(0, 240);
+      extraFindings.push({
+        severity: 'P0',
+        ruleId: 'FLR-N1-01',
+        file: 'tool/check_component_remote_reads.sh',
+        line: 1,
+        message: `仓库组件逐项远端读取门禁失败：${firstLine}`,
+        suggestion: '请将列表项/行级远端读取改为页面或会话控制器按页批量读取并注入纯展示组件。',
+      });
+    }
+  }
+  return extraFindings;
+}
+
+function collectUntrackedEntries(repoRoot) {
+  const raw = tryGit(['ls-files', '--others', '--exclude-standard', '-z'], repoRoot);
+  if (!raw) return [];
+  const entries = [];
+  for (const relPath of raw.split('\0').filter(Boolean)) {
+    const abs = path.join(repoRoot, relPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    // Skip binary or huge (>1MB) untracked files
+    const stat = fs.statSync(abs);
+    if (stat.size > 1024 * 1024) continue;
+    const text = fs.readFileSync(abs, 'utf8');
+    if (text.includes('\0')) continue;
+    const addedLines = new Map();
+    text.split(/\r?\n/).forEach((line, idx) => addedLines.set(idx + 1, line));
+    entries.push({ filePath: relPath, addedLines, preloadedText: text });
+  }
+  return entries;
+}
+
+export function runPreCommitGuard({
+  cwd = process.cwd(),
+  mode = 'uncommitted', // 'uncommitted' | 'staged' | 'range'
+  baseRef = null,
+  headRef = 'HEAD',
+  runRepoChecks = true,
+} = {}) {
+  const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
+  if (!repoRoot) {
+    throw new Error(`当前目录不是 Git 仓库：${cwd}`);
+  }
+
+  let parsedFiles = [];
+  const hasHeadCommit = tryGit(['rev-parse', '--verify', 'HEAD'], repoRoot) !== null;
+
+  if (mode === 'staged') {
+    const diffArgs = hasHeadCommit
+      ? ['diff', '--cached', '-U0', '--diff-filter=ACMRT']
+      : ['diff', '--cached', '-U0', '--diff-filter=ACMRT', '--root'];
+    parsedFiles = parseUnifiedDiffAddedLines(runGit(diffArgs, repoRoot));
+  } else if (mode === 'range') {
+    const mergeBase = tryGit(['merge-base', baseRef, headRef], repoRoot);
+    const left = mergeBase || baseRef;
+    parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', '-U0', '--diff-filter=ACMRT', left, headRef], repoRoot));
+  } else {
+    // Default pre-commit mode: all uncommitted changes (staged + unstaged + untracked)
+    if (hasHeadCommit) {
+      parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'], repoRoot));
+    } else {
+      parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', '--cached', '-U0', '--diff-filter=ACMRT'], repoRoot));
+    }
+    const existingSet = new Set(parsedFiles.map((f) => f.filePath));
+    for (const untracked of collectUntrackedEntries(repoRoot)) {
+      if (!existingSet.has(untracked.filePath)) {
+        parsedFiles.push(untracked);
+      }
+    }
+  }
+
+  const changedPaths = parsedFiles.map((f) => f.filePath);
+  const findings = [];
+  let nonGeneratedAddedLines = 0;
+  let coreLogicAddedLines = 0;
+  let hasTestChanges = false;
+  let hasLogicChanges = false;
+  const triggeredDomains = new Set();
+  const l3Hits = [];
+
+  for (const entry of parsedFiles) {
+    const normalized = entry.filePath.replaceAll('\\', '/');
+    if (normalized.startsWith('test/') || normalized.startsWith('integration_test/') || normalized.endsWith('_test.dart')) {
+      hasTestChanges = true;
+    }
+
+    if (!isGeneratedPath(normalized)) {
+      nonGeneratedAddedLines += entry.addedLines.size;
+      if (!isNonLogicDocPath(normalized)) {
+        hasLogicChanges = true;
+        if (!normalized.startsWith('assets/') && HIGH_RISK_L3_PATTERNS.some((re) => re.test(normalized))) {
+          l3Hits.push(normalized);
+        }
+      }
+      for (const rule of DOMAIN_PATH_RULES) {
+        if (rule.pattern.test(normalized)) triggeredDomains.add(rule.domain);
+      }
+      if (
+        normalized.startsWith('lib/') &&
+        /(controller|notifier|provider|repositor|service|payment|auth|live|checkout|wallet)/i.test(normalized)
+      ) {
+        for (const text of entry.addedLines.values()) {
+          const t = text.trim();
+          if (t && !t.startsWith('//') && !t.startsWith('///')) coreLogicAddedLines += 1;
+        }
+      }
+    }
+
+    const needsFullText =
+      !isGeneratedPath(normalized) &&
+      normalized.endsWith('.dart') &&
+      !normalized.startsWith('test/') &&
+      !normalized.startsWith('integration_test/') &&
+      !normalized.endsWith('_test.dart');
+
+    const fullText = needsFullText
+      ? (entry.preloadedText ?? readTargetFileContent({ cwd: repoRoot, mode, headRef, filePath: entry.filePath }))
+      : '';
+
+    if (fullText !== null) {
+      findings.push(
+        ...analyzeFileChanges({
+          filePath: entry.filePath,
+          fullText,
+          addedLines: entry.addedLines,
+        }),
+      );
+    }
+  }
+
+  // FLR-TEST-02 [P1]: Core logic changed with 0 test files touched
+  if (coreLogicAddedLines >= 15 && !hasTestChanges) {
+    findings.push({
+      severity: 'P1',
+      ruleId: 'FLR-TEST-02',
+      file: '(diff-summary)',
+      line: 1,
+      message: `核心状态/业务/服务逻辑净增 ${coreLogicAddedLines} 行，但 test/ 下无任何测试变更。`,
+      suggestion: '请为核心路径及至少 1 个失败/乱序/边界反例补充回归测试。',
+    });
+  }
+
+  // FLR-SIZE-01 [P1]: Oversized commit/diff
+  if (nonGeneratedAddedLines > 800) {
+    findings.push({
+      severity: 'P1',
+      ruleId: 'FLR-SIZE-01',
+      file: '(diff-summary)',
+      line: 1,
+      message: `本次非生成源码净增 ${nonGeneratedAddedLines} 行（超过 800 行阈值），极易引发漏审。`,
+      suggestion: '建议拆分为更小的原子提交（如先提交纯重构/底座，再提交业务功能）。',
+    });
+  }
+
+  if (runRepoChecks && hasLogicChanges) {
+    findings.push(...runOptionalRepoChecks(repoRoot));
+  }
+
+  const riskTier = l3Hits.length > 0 ? 'L3' : hasLogicChanges ? 'L2' : 'L1';
+  const p0 = findings.filter((f) => f.severity === 'P0').length;
+  const p1 = findings.filter((f) => f.severity === 'P1').length;
+  const { localDocs, relatedSpecs } = discoverLocalContext(repoRoot, changedPaths);
+
+  return {
+    repoRoot,
+    mode,
+    baseRef,
+    headRef: mode === 'range' ? headRef : mode,
+    changedFileCount: changedPaths.length,
+    nonGeneratedAddedLines,
+    riskTier,
+    l3Hits,
+    triggeredDomains: [...triggeredDomains].sort(),
+    localDocs,
+    relatedSpecs,
+    summary: { p0, p1 },
+    findings,
+  };
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    mode: 'uncommitted',
+    baseRef: null,
+    headRef: 'HEAD',
+    json: false,
+    runRepoChecks: true,
+    cwd: process.cwd(),
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--staged') {
+      opts.mode = 'staged';
+    } else if (arg === '--uncommitted' || arg === '--working') {
+      opts.mode = 'uncommitted';
+    } else if (arg === '--base') {
+      opts.mode = 'range';
+      opts.baseRef = argv[++i];
+    } else if (arg === '--head') {
+      opts.headRef = argv[++i];
+    } else if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--no-repo-checks') {
+      opts.runRepoChecks = false;
+    } else if (arg === '--repo') {
+      opts.cwd = argv[++i];
+    } else if (arg === '-h' || arg === '--help') {
+      console.log(
+        'Usage: flr-review [--staged | --base <ref> [--head <ref>]] [--json] [--no-repo-checks] [--repo <dir>]',
+      );
+      process.exit(0);
+    } else {
+      throw new Error(`未知参数：${arg}`);
+    }
+  }
+  return opts;
+}
+
+function printHumanReport(report) {
+  if (report.changedFileCount === 0) {
+    console.log('[FLR Pre-Commit] 当前没有待审查的变更。');
+    return;
+  }
+  const { p0, p1 } = report.summary;
+  console.log(
+    `[FLR Pre-Commit] 模式: ${report.mode} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`,
+  );
+  console.log(`[P0: ${p0} | P1: ${p1}]`);
+  if (report.triggeredDomains.length > 0) {
+    console.log(`命中审查域: ${report.triggeredDomains.join(', ')}`);
+  }
+  if (report.l3Hits.length > 0) {
+    console.log(`⚠️  触达 L3 高危路径: ${report.l3Hits.slice(0, 6).join(', ')}`);
+  }
+  if (report.findings.length === 0) {
+    console.log('✅ Layer 1 确定性检查通过（No P0/P1 findings）。');
+    return;
+  }
+  console.log('');
+  for (const f of report.findings) {
+    console.log(`[${f.severity}][${f.ruleId}] ${f.file}:${f.line}`);
+    console.log(`  问题：${f.message}`);
+    console.log(`  修复：${f.suggestion}`);
+  }
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+
+if (isDirectRun) {
+  try {
+    const opts = parseCliArgs(process.argv.slice(2));
+    const report = runPreCommitGuard(opts);
+    if (opts.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      printHumanReport(report);
+    }
+    process.exit(report.summary.p0 > 0 || report.summary.p1 > 0 ? 1 : 0);
+  } catch (error) {
+    console.error(`[FLR Pre-Commit Error] ${error.message}`);
+    process.exit(2);
+  }
+}

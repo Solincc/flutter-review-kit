@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { analyzeFileChanges, parseUnifiedDiffAddedLines, runPreCommitGuard } from './pre_commit_guard.mjs';
+
+function makeAddedMap(text) {
+  const map = new Map();
+  text.split(/\r?\n/).forEach((line, idx) => map.set(idx + 1, line));
+  return map;
+}
+
+function initTempGitRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-precommit-test-'));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, stdio: 'ignore' });
+  fs.writeFileSync(path.join(dir, 'README.md'), '# Sample\n');
+  execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+test('FLR-GATE-01 [P0] catches new allowlist entries (text and grouped JSON)', () => {
+  const txtFindings = analyzeFileChanges({
+    filePath: 'scripts/architecture_boundary_allowlist.txt',
+    fullText: '# header\nCross-feature|a.dart|b.dart\n',
+    addedLines: new Map([[2, 'Cross-feature|a.dart|b.dart']]),
+  });
+  assert.equal(txtFindings.length, 1);
+  assert.equal(txtFindings[0].severity, 'P0');
+  assert.equal(txtFindings[0].ruleId, 'FLR-GATE-01');
+
+  const jsonFindings = analyzeFileChanges({
+    filePath: 'scripts/color_allowlist.json',
+    fullText: '{\n  "a": 1,\n  "b": 2\n}\n',
+    addedLines: new Map([
+      [2, '  "a": 1,'],
+      [3, '  "b": 2'],
+    ]),
+  });
+  assert.equal(jsonFindings.length, 1);
+  assert.equal(jsonFindings[0].severity, 'P0');
+});
+
+test('FLR-SEC-01 [P0] blocks storing token in SharedPreferences', () => {
+  const code = `
+class AuthStore {
+  Future<void> save(SharedPreferences prefs, String value) async {
+    await prefs.setString('access_token', value);
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/auth/data/auth_store.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  });
+  assert.ok(findings.some((f) => f.ruleId === 'FLR-SEC-01' && f.severity === 'P0'));
+});
+
+test('FLR-PAY-03 [P0] blocks unguarded sandbox=true and passes when guarded by kDebugMode', () => {
+  const bad = 'void f() {\n  final isSandbox = true;\n}\n';
+  assert.ok(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/payment/pay.dart',
+      fullText: bad,
+      addedLines: makeAddedMap(bad),
+    }).some((f) => f.ruleId === 'FLR-PAY-03' && f.severity === 'P0'),
+  );
+
+  const good = 'void f() {\n  if (kDebugMode) {\n    final isSandbox = true;\n  }\n}\n';
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/payment/pay.dart',
+      fullText: good,
+      addedLines: makeAddedMap(good),
+    }).filter((f) => f.ruleId === 'FLR-PAY-03').length,
+    0,
+  );
+});
+
+test('FLR-RIV-01 [P1] catches ref/state after await without mounted and passes when guarded', () => {
+  const bad = `
+class FeedNotifier extends AsyncNotifier<int> {
+  Future<void> reload() async {
+    final data = await repo.fetch();
+    state = AsyncData(data);
+    ref.read(analyticsProvider).track();
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/feed/presentation/controllers/feed_notifier.dart',
+      fullText: bad,
+      addedLines: makeAddedMap(bad),
+    }).filter((f) => f.ruleId === 'FLR-RIV-01' && f.severity === 'P1').length,
+    2,
+  );
+
+  const good = `
+class FeedNotifier extends AsyncNotifier<int> {
+  Future<void> reload() async {
+    final data = await repo.fetch();
+    if (!ref.mounted) return;
+    state = AsyncData(data);
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/feed/presentation/controllers/feed_notifier.dart',
+      fullText: good,
+      addedLines: makeAddedMap(good),
+    }).filter((f) => f.ruleId === 'FLR-RIV-01').length,
+    0,
+  );
+});
+
+test('FLR-RIV-06 [P0] catches ref.watch() in initState and onPressed callbacks', () => {
+  const code = `
+class DemoWidget extends ConsumerStatefulWidget {
+  @override
+  ConsumerState<DemoWidget> createState() => _DemoWidgetState();
+}
+class _DemoWidgetState extends ConsumerState<DemoWidget> {
+  @override
+  void initState() {
+    super.initState();
+    final u = ref.watch(userProvider);
+  }
+  @override
+  Widget build(BuildContext context) {
+    final ok = ref.watch(userProvider);
+    return GestureDetector(
+      onTap: () {
+        final bad = ref.watch(otherProvider);
+      },
+    );
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/demo/presentation/widgets/demo_widget.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  }).filter((f) => f.ruleId === 'FLR-RIV-06' && f.severity === 'P0');
+  assert.equal(findings.length, 2);
+});
+
+test('FLR-PERF-01 [P1] catches controller allocation inside Widget.build() and allows hooks', () => {
+  const code = `
+class SearchBarWidget extends HookWidget {
+  @override
+  Widget build(BuildContext context) {
+    final ok = useTextEditingController();
+    final bad = TextEditingController();
+    return const SizedBox();
+  }
+}
+`;
+  const findings = analyzeFileChanges({
+    filePath: 'lib/src/features/search/presentation/widgets/search_bar.dart',
+    fullText: code,
+    addedLines: makeAddedMap(code),
+  }).filter((f) => f.ruleId === 'FLR-PERF-01' && f.severity === 'P1');
+  assert.equal(findings.length, 1);
+});
+
+test('FLR-LOG-01, FLR-DATA-01, FLR-DATA-03, FLR-UI-03 catch print, raw Map, empty catch, findChildIndexCallback, bare ignore', () => {
+  const code = `
+class DemoPage {
+  final Map<String, dynamic> payload = {};
+  void load() {
+    print('debug');
+    try {
+      doWork();
+    } catch (e) {
+      // swallow
+    }
+  }
+  void list() {
+    // ignore: avoid_dynamic_calls
+    final d = SliverChildBuilderDelegate(
+      (_, i) => const SizedBox(),
+      findChildIndexCallback: (k) => null,
+    );
+  }
+}
+`;
+  const ids = new Set(
+    analyzeFileChanges({
+      filePath: 'lib/src/features/square/presentation/pages/demo_page.dart',
+      fullText: code,
+      addedLines: makeAddedMap(code),
+    }).map((f) => f.ruleId),
+  );
+  assert.ok(ids.has('FLR-LOG-01'));
+  assert.ok(ids.has('FLR-DATA-01'));
+  assert.ok(ids.has('FLR-DATA-03'));
+  assert.ok(ids.has('FLR-UI-03'));
+});
+
+test('Pre-commit default mode scans staged + unstaged + untracked files before git commit', () => {
+  const dir = initTempGitRepo();
+  try {
+    // Untracked new Dart file with P0 violation
+    const untrackedFile = path.join(dir, 'lib/src/features/auth/data/token_cache.dart');
+    fs.mkdirSync(path.dirname(untrackedFile), { recursive: true });
+    fs.writeFileSync(
+      untrackedFile,
+      "class TokenCache {\n  Future<void> save(SharedPreferences prefs) async {\n    await prefs.setString('refresh_token', 'abc');\n  }\n}\n",
+    );
+
+    const report = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: false });
+    assert.equal(report.changedFileCount, 1);
+    assert.equal(report.summary.p0, 1);
+    assert.equal(report.findings[0].ruleId, 'FLR-SEC-01');
+
+    // Staged-only mode does not see unstaged/untracked file until git add
+    const stagedBefore = runPreCommitGuard({ cwd: dir, mode: 'staged', runRepoChecks: false });
+    assert.equal(stagedBefore.changedFileCount, 0);
+
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    const stagedAfter = runPreCommitGuard({ cwd: dir, mode: 'staged', runRepoChecks: false });
+    assert.equal(stagedAfter.changedFileCount, 1);
+    assert.equal(stagedAfter.summary.p0, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseUnifiedDiffAddedLines parses multi-hunk unified diff accurately', () => {
+  const diff = [
+    'diff --git a/lib/a.dart b/lib/a.dart',
+    '--- a/lib/a.dart',
+    '+++ b/lib/a.dart',
+    '@@ -10,0 +11,2 @@',
+    '+final a = 1;',
+    '+final b = 2;',
+  ].join('\n');
+  const parsed = parseUnifiedDiffAddedLines(diff);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].addedLines.get(11), 'final a = 1;');
+  assert.equal(parsed[0].addedLines.get(12), 'final b = 2;');
+});
