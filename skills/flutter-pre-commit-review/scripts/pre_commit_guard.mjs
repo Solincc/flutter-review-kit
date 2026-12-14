@@ -25,40 +25,44 @@ const GENERATED_PATTERNS = [
   /\.g\.dart$/i,
   /\.freezed\.dart$/i,
   /\.gen\.dart$/i,
-  /(^|\/)generated\//i,
-  /(^|\/)gen\//i,
-  /^third_party\//i,
-  /^build\//i,
-  /^\.dart_tool\//i,
+  /(?:^|\/)generated\//i,
+  /(?:^|\/)gen\//i,
+  /(?:^|\/)third_party\//i,
+  /(?:^|\/)build\//i,
+  /(?:^|\/)\.dart_tool\//i,
 ];
 
 const ALLOWLIST_PATTERN = /(allowlist|baseline)\.(txt|tsv|json|ya?ml)$/i;
 
+const isLibPath = (p) => /(?:^|\/)lib\//.test(p);
+const isTestPath = (p) => /(?:^|\/)(?:test|integration_test)\//.test(p) || p.endsWith('_test.dart');
+const isAssetsPath = (p) => /(?:^|\/)assets\//.test(p);
+
 const HIGH_RISK_L3_PATTERNS = [
-  /core\/network\//i,
-  /core\/storage\/database\//i,
-  /core\/services\//i,
-  /(payment|pay_|checkout|wallet|iap|billing|balance)/i,
-  /(auth|token|login|session)/i,
-  /(live|rtc|webrtc|surface|player|audio|video_session)/i,
-  /uikit\/uikit\.dart$/i,
-  /^\.cnb\.yml$/i,
-  /^\.github\/workflows\//i,
-  /^scripts\//i,
-  /^tool\//i,
-  /^pubspec\.yaml$/i,
+  /(?:^|\/)core\/network\//i,
+  /(?:^|\/)core\/storage\/database\//i,
+  /(?:^|\/)core\/services\//i,
+  /(?<![a-z])(?:payment|pay|checkout|wallet|iap|billing|balance|deposit|withdraw|recharge)(?![a-z])/i,
+  /(?<![a-z])(?:auth|token|login|session)(?![a-z])/i,
+  /(?<![a-z])(?:live|rtc|webrtc|surface|player|audio|video_session)(?![a-z])/i,
+  /(?:^|\/)uikit\/uikit\.dart$/i,
+  /(?:^|\/)\.cnb\.yml$/i,
+  /(?:^|\/)\.github\/workflows\//i,
+  /(?:^|\/)scripts\//i,
+  /(?:^|\/)tool\//i,
+  /(?:^|\/)pubspec\.yaml$/i,
   ALLOWLIST_PATTERN,
 ];
 
 const DOMAIN_PATH_RULES = [
-  { domain: 'ASYNC', pattern: /(controller|notifier|provider|cubit|bloc|pagination|feed|list|search|collection|repository)/i },
-  { domain: 'RIV', pattern: /(provider|notifier|controller|page|widget|sheet|view)\.dart$/i },
-  { domain: 'MEDIA', pattern: /(live|video|drama|player|audio|surface|webrtc|rtc|camera|scanner|effect|pag|vap)/i },
-  { domain: 'PAY_AUTH', pattern: /(pay|payment|order|checkout|wallet|recharge|iap|balance|auth|token|login|account|security|privacy)/i },
-  { domain: 'DATA', pattern: /(\/data\/|\/domain\/|dto|mapper|model|repository|datasource|database|drift|cache|api)/i },
-  { domain: 'UI', pattern: /(uikit|\/widgets\/|\/pages\/|sheet|dialog|drawer|theme|token|style)/i },
-  { domain: 'PLATFORM', pattern: /^(android|ios|web|macos|windows|linux)\//i },
-  { domain: 'TEST', pattern: /(^test\/|controller|notifier|repository|service|payment|auth|live)/i },
+  { domain: 'ASYNC', pattern: /(?<![a-z])(?:controller|notifier|provider|cubit|bloc|pagination|feed|list|search|collection|repository)(?![a-z])/i },
+  { domain: 'RIV', pattern: /(?:provider|notifier|controller|page|widget|sheet|view)\.dart$/i },
+  { domain: 'MEDIA', pattern: /(?<![a-z])(?:live|video|drama|player|audio|surface|webrtc|rtc|camera|scanner|effect|pag|vap)(?![a-z])/i },
+  { domain: 'PAY_AUTH', pattern: /(?<![a-z])(?:pay|payment|order|checkout|wallet|recharge|deposit|withdraw|iap|balance|auth|token|login|account|security|privacy)(?![a-z])/i },
+  { domain: 'DATA', pattern: /(?:\/data\/|\/domain\/|(?<![a-z])(?:dto|dtos|mapper|model|models|repository|datasource|database|drift|cache|api)(?![a-z]))/i },
+  { domain: 'UI', pattern: /(?:\/widgets\/|\/pages\/|(?<![a-z])(?:uikit|sheet|dialog|drawer|theme|token|tokens|style)(?![a-z]))/i },
+  { domain: 'PLATFORM', pattern: /(?:^|\/)(?:android|ios|web|macos|windows|linux)\//i },
+  { domain: 'TEST', pattern: /(?:^|\/)(?:test|integration_test)\/|_test\.dart$/i },
 ];
 
 export const isGeneratedPath = (p) => GENERATED_PATTERNS.some((re) => re.test(p.replaceAll('\\', '/')));
@@ -79,6 +83,32 @@ export const tryGit = (args, cwd) => {
   }
 };
 
+function unquoteGitPath(rawPath) {
+  let target = rawPath.trim();
+  if (target.startsWith('"') && target.endsWith('"') && target.length >= 2) {
+    const inner = target.slice(1, -1);
+    const bytes = [];
+    for (let i = 0; i < inner.length; i += 1) {
+      if (inner[i] === '\\' && i + 1 < inner.length) {
+        const oct = /^[0-7]{3}/.exec(inner.slice(i + 1));
+        if (oct) {
+          bytes.push(Number.parseInt(oct[0], 8));
+          i += 3;
+          continue;
+        }
+        const esc = inner[i + 1];
+        const map = { n: 10, r: 13, t: 9, '\\': 92, '"': 34 };
+        bytes.push(map[esc] ?? esc.charCodeAt(0));
+        i += 1;
+      } else {
+        bytes.push(...Buffer.from(inner[i], 'utf8'));
+      }
+    }
+    target = Buffer.from(bytes).toString('utf8');
+  }
+  return target.startsWith('b/') ? target.slice(2) : target;
+}
+
 export function parseUnifiedDiffAddedLines(diffText) {
   const files = [];
   let current = null;
@@ -89,12 +119,15 @@ export function parseUnifiedDiffAddedLines(diffText) {
       current = null;
     } else if (raw.startsWith('+++ ')) {
       const target = raw.slice(4).trim();
-      current = target === '/dev/null' ? null : { filePath: target.startsWith('b/') ? target.slice(2) : target, addedLines: new Map() };
+      current = target === '/dev/null' ? null : { filePath: unquoteGitPath(target), addedLines: new Map() };
       if (current) files.push(current);
     } else if (current) {
       const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
       if (hunk) {
         lineNum = Number.parseInt(hunk[1], 10);
+      } else if (raw.startsWith('\\')) {
+        // e.g. "\ No newline at end of file" does not advance new-file line counter
+        continue;
       } else if (raw.startsWith('+') && !raw.startsWith('+++')) {
         current.addedLines.set(lineNum++, raw.slice(1));
       } else if (!raw.startsWith('-')) {
@@ -462,17 +495,53 @@ function collectBuildAndLifecycleFindings({ filePath, lines, addedLines }) {
   return findings;
 }
 
+function extractParenCallText(lines, startIdx, openCol) {
+  let depth = 0;
+  let started = false;
+  let quote = '';
+  let escaped = false;
+  const chunks = [];
+  for (let i = startIdx; i < Math.min(lines.length, startIdx + 10); i += 1) {
+    const t = stripLineComment(lines[i]);
+    for (let c = i === startIdx ? Math.max(0, openCol) : 0; c < t.length; c += 1) {
+      const ch = t[c];
+      if (quote) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '(') {
+        depth += 1;
+        started = true;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (started && depth === 0) {
+          chunks.push(ch);
+          return chunks.join('');
+        }
+      }
+      if (started) chunks.push(ch);
+    }
+    if (started) chunks.push(' ');
+  }
+  return chunks.join('');
+}
+
+const SENSITIVE_KEY_RE =
+  /['"](?:(?:[a-z0-9_.\-/]*[_.\-/])?(?:access_?token|refresh_?token|auth_?token|id_?token|session_?token|bearer_?token|api_?token|jwt_?token|password|passwd|secret|private_?key|auth_?code)(?:[_.\-/][a-z0-9_.\-/]*)?|(?:[a-z0-9_.\-/]*[_.\-/])?token)['"]/i;
+
 function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile }) {
   const findings = [];
-  const isLibFile = filePath.startsWith('lib/');
+  const isLibFile = isLibPath(filePath);
   const isPresentationOrDomain = isLibFile && (filePath.includes('/presentation/') || filePath.includes('/domain/'));
   const cleanFull = fullText.split(/\r?\n/).map(stripStringsAndComments).join('\n');
 
   const leakChecks = [
-    { re: /\bTimer(?:\.periodic)?\s*\(/, rel: /\.cancel\s*\(|ref\.onDispose\s*\(/, msg: 'Timer 未见配对 cancel() / ref.onDispose()' },
-    { re: /\bStreamSubscription\b|\.\s*listen\s*\(/, rel: /\.cancel\s*\(|ref\.onDispose\s*\(/, msg: 'StreamSubscription / .listen() 未见配对 cancel() / ref.onDispose()' },
-    { re: /\bWidgetsBinding\.instance\.addObserver\s*\(/, rel: /\bremoveObserver\s*\(/, msg: 'WidgetsBindingObserver 未见配对 removeObserver()' },
-    { re: /\b(?:TextEditingController|ScrollController|AnimationController|TabController|PageController|FocusNode)\s*\(/, rel: /\.dispose\s*\(|ref\.onDispose\s*\(/, msg: 'Controller / FocusNode 未见配对 dispose()' },
+    { re: /\bTimer(?:\.periodic)?\s*\(/, fieldRe: /\b(_?\w+)\s*=\s*Timer(?:\.periodic)?\s*\(/g, rel: /\.cancel\s*\(|ref\.onDispose\s*\(/g, msg: 'Timer 未见配对 cancel() / ref.onDispose()' },
+    { re: /\bStreamSubscription\b|\.\s*listen\s*\(/, fieldRe: /\b(_?\w+)\s*=\s*[^;\n]*\.\s*listen\s*\(/g, rel: /\.cancel\s*\(|ref\.onDispose\s*\(/g, msg: 'StreamSubscription / .listen() 未见配对 cancel() / ref.onDispose()' },
+    { re: /\bWidgetsBinding\.instance\.addObserver\s*\(/, fieldRe: null, rel: /\bremoveObserver\s*\(/g, msg: 'WidgetsBindingObserver 未见配对 removeObserver()' },
+    { re: /\b(?:TextEditingController|ScrollController|AnimationController|TabController|PageController|FocusNode)\s*\(/, fieldRe: /\b(_?\w+)\s*=\s*(?:TextEditingController|ScrollController|AnimationController|TabController|PageController|FocusNode)\s*\(/g, rel: /\.dispose\s*\(|ref\.onDispose\s*\(/g, msg: 'Controller / FocusNode 未见配对 dispose()' },
   ];
 
   for (const [lineNo, text] of addedLines.entries()) {
@@ -503,22 +572,21 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
     const codeOnly = stripLineComment(text);
     const codeNoStrings = stripStringsAndComments(text);
 
-    // FLR-SEC-01 [P0]: Sensitive credentials in SharedPreferences
-    if (
-      isLibFile &&
-      !/secure/i.test(codeOnly) &&
-      /\.(setString|setStringList)\s*\(/.test(codeOnly) &&
-      /['"][^'"]*(?:access_?token|refresh_?token|auth_?token|token|password|passwd|secret|private_?key|auth_?code)[^'"]*['"]/i.test(codeOnly) &&
-      !hasInlineSuppression(lines, idx, 'FLR-SEC-01')
-    ) {
-      findings.push({
-        severity: 'P0',
-        ruleId: 'FLR-SEC-01',
-        file: filePath,
-        line: lineNo,
-        message: '将敏感凭证（Token/密码/密钥）写入明文键值存储（SharedPreferences）。',
-        suggestion: '敏感凭证必须使用 FlutterSecureStorage 持久化。',
-      });
+    // FLR-SEC-01 [P0]: Sensitive credentials in SharedPreferences (supports single-line & multiline calls)
+    const setStrMatch = isLibFile ? /\.(setString|setStringList)\s*\(/.exec(codeOnly) : null;
+    if (setStrMatch && !/secure/i.test(codeOnly) && !hasInlineSuppression(lines, idx, 'FLR-SEC-01')) {
+      const openCol = codeOnly.indexOf('(', setStrMatch.index);
+      const callArgs = extractParenCallText(lines, idx, openCol);
+      if (SENSITIVE_KEY_RE.test(callArgs)) {
+        findings.push({
+          severity: 'P0',
+          ruleId: 'FLR-SEC-01',
+          file: filePath,
+          line: lineNo,
+          message: '将敏感凭证（Token/密码/密钥）写入明文键值存储（SharedPreferences）。',
+          suggestion: '敏感凭证必须使用 FlutterSecureStorage 持久化。',
+        });
+      }
     }
 
     // FLR-SEC-02 [P0]: Hardcoded sandbox=true without debug guard
@@ -571,8 +639,15 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
       });
     }
 
-    // FLR-ARCH-03 [P1]: Unsafe raw JSON numeric cast `['x'] as int/double`
-    if (isLibFile && !isDemoFile && /\[['"][^'"]+['"]\]\s+as\s+(?:int|double)\b/.test(codeOnly) && !hasInlineSuppression(lines, idx, 'FLR-ARCH-03')) {
+    // FLR-ARCH-03 [P1]: Unsafe raw JSON numeric cast `['x'] as int/double` (supports 2-line wrap)
+    const twoLineCode = `${codeOnly} ${stripLineComment(lines[idx + 1] ?? '').trim()}`;
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      (/\[['"][^'"]+['"]\]\s+as\s+(?:int|double)\b/.test(codeOnly) ||
+        (/\[['"][^'"]+['"]\]\s*$/.test(codeOnly.trim()) && /\[['"][^'"]+['"]\]\s+as\s+(?:int|double)\b/.test(twoLineCode))) &&
+      !hasInlineSuppression(lines, idx, 'FLR-ARCH-03')
+    ) {
       findings.push({
         severity: 'P1',
         ruleId: 'FLR-ARCH-03',
@@ -583,7 +658,7 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
       });
     }
 
-    // FLR-PATCH-01 [P1]: Missing resource disposal in file
+    // FLR-PATCH-01 [P1]: Missing resource disposal in file (also flags distinct fields > release calls)
     if (
       isLibFile &&
       !isDemoFile &&
@@ -592,14 +667,25 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
       !hasInlineSuppression(lines, idx, 'FLR-PATCH-01')
     ) {
       for (const c of leakChecks) {
-        if (c.re.test(codeNoStrings) && !c.rel.test(cleanFull)) {
+        if (!c.re.test(codeNoStrings)) continue;
+        const releaseMatches = cleanFull.match(c.rel) || [];
+        const hasOnDispose = /\bref\.onDispose\s*\(/.test(cleanFull);
+        let missingRelease = releaseMatches.length === 0;
+        if (!missingRelease && !hasOnDispose && c.fieldRe) {
+          const distinctFields = new Set();
+          for (const m of cleanFull.matchAll(c.fieldRe)) distinctFields.add(m[1]);
+          if (distinctFields.size > releaseMatches.length) {
+            missingRelease = true;
+          }
+        }
+        if (missingRelease) {
           findings.push({
             severity: 'P1',
             ruleId: 'FLR-PATCH-01',
             file: filePath,
             line: lineNo,
             message: `潜在内存泄漏：${c.msg}。`,
-            suggestion: '请在 State.dispose() 或 ref.onDispose() 中成对释放订阅、定时器、Observer 或 Controller。',
+            suggestion: '请在 State.dispose() 或 ref.onDispose() 中成对释放所有订阅、定时器、Observer 或 Controller。',
           });
           break;
         }
@@ -716,17 +802,18 @@ function collectPlatformFileFindings({ filePath, fullText, addedLines, hasWebTar
 
   // 1. AndroidManifest.xml checks
   if (/(^|\/)AndroidManifest\.xml$/i.test(filePath)) {
+    const isDebugOrProfileManifest = /(?:^|\/)src\/(?:debug|profile)\//i.test(filePath);
     for (const [lineNo, raw] of addedLines.entries()) {
       const t = raw.trim();
       if (!t || t.startsWith('<!--')) continue;
-      if (/android:usesCleartextTraffic\s*=\s*["']true["']/i.test(t)) {
+      if (!isDebugOrProfileManifest && /android:usesCleartextTraffic\s*=\s*["']true["']/i.test(t)) {
         findings.push({
           severity: 'P0',
           ruleId: 'FLR-PLAT-01',
           file: filePath,
           line: lineNo,
           message: 'AndroidManifest.xml 新增 android:usesCleartextTraffic="true"（允许全量明文 HTTP 流量，存在中间人劫持风险）。',
-          suggestion: '使用 HTTPS 或仅对局部调试域名配置 networkSecurityConfig，勿在正式清单开启全局明文。',
+          suggestion: '使用 HTTPS 或仅在 src/debug/AndroidManifest.xml / networkSecurityConfig 中局部开启，勿在正式清单开启全局明文。',
         });
       }
       if (/android:allowBackup\s*=\s*["']true["']/i.test(t)) {
@@ -759,9 +846,15 @@ function collectPlatformFileFindings({ filePath, fullText, addedLines, hasWebTar
   // 2. iOS Info.plist checks
   if (/(^|\/)Info\.plist$/i.test(filePath)) {
     for (const [lineNo, raw] of addedLines.entries()) {
-      if (/NSAllowsArbitraryLoads/i.test(raw)) {
-        const win = lines.slice(Math.max(0, lineNo - 1), Math.min(lines.length, lineNo + 3)).join('\n');
-        if (/<true\s*\/>/i.test(win)) {
+      if (/<key>\s*NSAllowsArbitraryLoads\s*<\/key>/i.test(raw) || /\bNSAllowsArbitraryLoads\b/i.test(raw)) {
+        let nextTag = '';
+        for (let j = lineNo; j < Math.min(lines.length, lineNo + 8); j += 1) {
+          const candidate = lines[j].replace(/<!--[\s\S]*?-->/g, '').trim();
+          if (!candidate) continue;
+          nextTag = candidate;
+          break;
+        }
+        if (/^<true\s*\/>/i.test(nextTag)) {
           findings.push({
             severity: 'P0',
             ruleId: 'FLR-PLAT-01',
@@ -777,10 +870,10 @@ function collectPlatformFileFindings({ filePath, fullText, addedLines, hasWebTar
   }
 
   // 3. Dart cross-platform checks (Web safety + PlatformChannel boundary)
-  if (!filePath.endsWith('.dart') || filePath.startsWith('test/') || filePath.startsWith('integration_test/') || filePath.endsWith('_test.dart')) {
+  if (!filePath.endsWith('.dart') || isTestPath(filePath)) {
     return findings;
   }
-  const isLibFile = filePath.startsWith('lib/');
+  const isLibFile = isLibPath(filePath);
   if (!isLibFile) return findings;
 
   const isPresentation = filePath.includes('/presentation/');
@@ -894,13 +987,13 @@ export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarge
   findings.push(...collectPlatformFileFindings({ filePath: normalized, fullText, addedLines, hasWebTarget }));
 
   if (!normalized.endsWith('.dart')) return findings;
-  if (normalized.startsWith('test/') || normalized.startsWith('integration_test/') || normalized.endsWith('_test.dart')) return collapseRepeatedFindings(findings);
+  if (isTestPath(normalized)) return collapseRepeatedFindings(findings);
 
   const isDemoFile = normalized.includes('/uikit/demo/') || normalized.endsWith('_demo.dart') || normalized.endsWith('_mock_data.dart');
 
   findings.push(...collectLineRules({ filePath: normalized, fullText, lines, addedLines, isDemoFile }));
 
-  if (normalized.startsWith('lib/') && !isDemoFile) {
+  if (isLibPath(normalized) && !isDemoFile) {
     findings.push(...collectAsyncBlockFindings({ filePath: normalized, fullText, lines, addedLines }));
     findings.push(...collectBuildAndLifecycleFindings({ filePath: normalized, lines, addedLines }));
 
@@ -997,7 +1090,10 @@ function discoverLocalContext(cwd, changedPaths) {
   const specsDir = path.join(cwd, 'openspec', 'specs');
   if (fs.existsSync(specsDir)) {
     for (const spec of fs.readdirSync(specsDir).filter((n) => !n.startsWith('.') && n !== 'README.md')) {
-      if ([...featureNames].some((f) => spec.toLowerCase().includes(f))) relatedSpecs.push(`openspec/specs/${spec}/spec.md`);
+      const relSpec = `openspec/specs/${spec}/spec.md`;
+      if ([...featureNames].some((f) => spec.toLowerCase().includes(f)) && fs.existsSync(path.join(cwd, relSpec))) {
+        relatedSpecs.push(relSpec);
+      }
     }
   }
   const projectDir = getProjectOverrideDir(cwd);
@@ -1198,8 +1294,8 @@ export function buildReviewBundles(parsedFiles, maxBundleFiles = 8) {
     const core = /(?:^|\/)core\/([^/]+)\//.exec(n);
     if (core) return `core:${core[1]}`;
     if (/(?:^|\/)l10n\/|\.arb$/i.test(n)) return 'l10n';
-    if (/^(?:android|ios|macos|windows|linux|web)\//.test(n)) return 'platform';
-    if (/^(?:openspec|docs)\/|\.md$/i.test(n)) return 'docs';
+    if (/(?:^|\/)(?:android|ios|macos|windows|linux|web)\//.test(n)) return 'platform';
+    if (/(?:^|\/)(?:openspec|docs)\/|\.md$/i.test(n)) return 'docs';
     return 'root';
   };
 
@@ -1209,7 +1305,7 @@ export function buildReviewBundles(parsedFiles, maxBundleFiles = 8) {
       excludedFiles.push({ path: n, reason: 'generated' });
       continue;
     }
-    const isTest = n.startsWith('test/') || n.startsWith('integration_test/') || n.endsWith('_test.dart');
+    const isTest = isTestPath(n);
     const key = groupKeyFor(n);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push({ path: n, addedLines: entry.addedLines.size, isTest });
@@ -1239,25 +1335,59 @@ export function buildReviewBundles(parsedFiles, maxBundleFiles = 8) {
   return { reviewBundles, excludedFiles };
 }
 
-export function checkMergeConflicts(repoRoot, baseRef, headRef = 'HEAD') {
-  if (!baseRef || !headRef) return [];
+export function checkMergeConflictsDetailed(repoRoot, baseRef, headRef = 'HEAD') {
+  if (!baseRef || !headRef) return { conflicts: [], warning: null };
   try {
     execFileSync('git', ['merge-tree', '--write-tree', baseRef, headRef], {
       cwd: repoRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return [];
+    return { conflicts: [], warning: null };
   } catch (error) {
-    if (error.status !== 1) return [];
     const out = `${String(error.stdout || '')}\n${String(error.stderr || '')}`;
-    const conflicts = [];
-    for (const line of out.split(/\r?\n/)) {
-      const m = /CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.+)$/i.exec(line.trim());
-      if (m) conflicts.push(m[1].trim());
+    if (error.status === 1) {
+      const conflicts = [];
+      for (const line of out.split(/\r?\n/)) {
+        const m = /CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.+)$/i.exec(line.trim());
+        if (m) conflicts.push(m[1].trim());
+      }
+      return { conflicts: [...new Set(conflicts)], warning: null };
     }
-    return [...new Set(conflicts)];
+    // Fallback for Git < 2.38 where `git merge-tree --write-tree` is unavailable (exit 129)
+    const mergeBase = tryGit(['merge-base', baseRef, headRef], repoRoot);
+    if (mergeBase) {
+      const legacyOut = tryGit(['merge-tree', mergeBase, baseRef, headRef], repoRoot);
+      if (legacyOut !== null) {
+        const conflicts = [];
+        let lastFile = null;
+        for (const line of legacyOut.split(/\r?\n/)) {
+          const fileMatch = /^\s+(?:our|their|base)\s+\d+\s+[0-9a-f]+\s+(.+)$/i.exec(line);
+          if (fileMatch) lastFile = fileMatch[1].trim();
+          if (line.startsWith('+<<<<<<<') && lastFile) conflicts.push(lastFile);
+        }
+        return { conflicts: [...new Set(conflicts)], warning: null };
+      }
+    }
+    return {
+      conflicts: [],
+      warning: `git merge-tree 不可用（建议升级 Git >= 2.38），未能预检与 ${baseRef} 的合并冲突`,
+    };
   }
+}
+
+export function checkMergeConflicts(repoRoot, baseRef, headRef = 'HEAD') {
+  return checkMergeConflictsDetailed(repoRoot, baseRef, headRef).conflicts;
+}
+
+function hasWebTargetForFile(repoRoot, normalizedFilePath) {
+  if (fs.existsSync(path.join(repoRoot, 'web'))) return true;
+  const libIdx = normalizedFilePath.indexOf('/lib/');
+  if (libIdx > 0) {
+    const pkgDir = normalizedFilePath.slice(0, libIdx);
+    return fs.existsSync(path.join(repoRoot, pkgDir, 'web'));
+  }
+  return false;
 }
 
 export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false, mergeCommitInfo = null } = {}) {
@@ -1331,7 +1461,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
 
   for (const entry of parsedFiles) {
     const n = entry.filePath.replaceAll('\\', '/');
-    const isTestFile = n.startsWith('test/') || n.startsWith('integration_test/') || n.endsWith('_test.dart');
+    const isTestFile = isTestPath(n);
     if (isTestFile) hasTestChanges = true;
 
     if (!isGeneratedPath(n)) {
@@ -1339,12 +1469,12 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
       if (!isNonLogicDocPath(n)) {
         hasLogicChanges = true;
         if (!isTestFile) logicAddedLines += entry.addedLines.size;
-        if (!n.startsWith('assets/') && HIGH_RISK_L3_PATTERNS.some((re) => re.test(n))) l3Hits.push(n);
+        if (!isAssetsPath(n) && HIGH_RISK_L3_PATTERNS.some((re) => re.test(n))) l3Hits.push(n);
       }
       for (const r of DOMAIN_PATH_RULES) {
         if (r.pattern.test(n)) triggeredDomains.add(r.domain);
       }
-      if (n.startsWith('lib/') && /(controller|notifier|provider|repositor|service|payment|auth|live|checkout|wallet)/i.test(n)) {
+      if (isLibPath(n) && /(?<![a-z])(?:controller|notifier|provider|repository|repositories|service|services|payment|auth|live|checkout|wallet|deposit|withdraw)(?![a-z])/i.test(n)) {
         for (const t of entry.addedLines.values()) {
           const s = t.trim();
           if (s && !s.startsWith('//') && !s.startsWith('///')) coreLogicAddedLines += 1;
@@ -1355,9 +1485,9 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     const isPlatformConfig = /(^|\/)(?:AndroidManifest\.xml|Info\.plist)$/i.test(n);
     const needText =
       isPlatformConfig ||
-      (!isGeneratedPath(n) && n.endsWith('.dart') && !n.startsWith('test/') && !n.startsWith('integration_test/') && !n.endsWith('_test.dart'));
+      (!isGeneratedPath(n) && n.endsWith('.dart') && !isTestFile);
     const fullText = needText ? (entry.preloadedText ?? readTargetFileContent({ cwd: repoRoot, mode: effectiveMode, headRef, filePath: entry.filePath })) : '';
-    const hasWebTarget = fs.existsSync(path.join(repoRoot, 'web'));
+    const hasWebTarget = hasWebTargetForFile(repoRoot, n);
     if (fullText !== null) {
       if (/\b(?:dart:io|Platform\.is|defaultTargetPlatform|kIsWeb|MethodChannel|EventChannel)\b/.test(fullText)) {
         triggeredDomains.add('PLATFORM');
@@ -1395,18 +1525,18 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
   const shouldRunRepoChecks = forceRepoChecks ? changedPaths.length > 0 : (runRepoChecks && hasRepoCheckEligibleChanges);
   if (shouldRunRepoChecks) findings.push(...runOptionalRepoChecks(repoRoot));
 
-  const mergeConflicts = effectiveMode === 'branch' && effectiveBaseRef && hasHead
-    ? checkMergeConflicts(repoRoot, effectiveBaseRef, 'HEAD')
+  const mergeCheck = effectiveMode === 'branch' && effectiveBaseRef && hasHead
+    ? checkMergeConflictsDetailed(repoRoot, effectiveBaseRef, 'HEAD')
     : effectiveMode === 'range' && effectiveBaseRef && headRef && !mergeCommitInfo
-      ? checkMergeConflicts(repoRoot, effectiveBaseRef, headRef)
-      : [];
-  if (mergeConflicts.length > 0) {
+      ? checkMergeConflictsDetailed(repoRoot, effectiveBaseRef, headRef)
+      : { conflicts: [], warning: null };
+  if (mergeCheck.conflicts.length > 0) {
     findings.push({
       severity: 'P0',
       ruleId: 'FLR-MERGE-01',
-      file: mergeConflicts[0],
+      file: mergeCheck.conflicts[0],
       line: 1,
-      message: `与基线 ${effectiveBaseRef} 存在 ${mergeConflicts.length} 个合并冲突文件：${mergeConflicts.slice(0, 5).join(', ')}`,
+      message: `与基线 ${effectiveBaseRef} 存在 ${mergeCheck.conflicts.length} 个合并冲突文件：${mergeCheck.conflicts.slice(0, 5).join(', ')}`,
       suggestion: `请先合入或 rebase 基线分支 ${effectiveBaseRef} 并解决冲突（含重新生成本地化/代码生成文件）后再提交 PR。`,
     });
   }
@@ -1414,12 +1544,22 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
   const { reviewBundles, excludedFiles } = buildReviewBundles(parsedFiles);
   const riskTier = l3Hits.length > 0 ? 'L3' : hasLogicChanges ? 'L2' : 'L1';
   const { localDocs, relatedSpecs, projectOverrides } = discoverLocalContext(repoRoot, changedPaths);
+  const effectiveHeadRef =
+    effectiveMode === 'range'
+      ? headRef
+      : effectiveMode === 'branch'
+        ? (hasHead ? 'HEAD' : 'WORKTREE')
+        : effectiveMode === 'staged'
+          ? 'INDEX'
+          : effectiveMode === 'path'
+            ? targetPath
+            : 'WORKTREE';
 
   return {
     repoRoot,
     mode: effectiveMode,
     baseRef: effectiveBaseRef,
-    headRef: effectiveMode === 'range' ? headRef : effectiveMode,
+    headRef: effectiveHeadRef,
     changedFileCount: changedPaths.length,
     nonGeneratedAddedLines,
     riskTier,
@@ -1431,6 +1571,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     repoChecksExecuted: shouldRunRepoChecks,
     reviewBundles,
     excludedFiles,
+    ...(mergeCheck.warning ? { warnings: [mergeCheck.warning] } : {}),
     ...(mergeCommitInfo ? { mergeCommitInfo } : {}),
     summary: {
       p0: findings.filter((f) => f.severity === 'P0').length,

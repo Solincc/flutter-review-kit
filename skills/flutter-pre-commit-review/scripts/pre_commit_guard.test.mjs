@@ -740,3 +740,128 @@ test('FLR-MERGE-01 detects merge conflicts against base branch via git merge-tre
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Audit regressions: multiline SEC-01/ARCH-03, monorepo paths, diff edge cases, platform exemptions, domain boundaries, and PATCH-01 count parity', () => {
+  // 1. Multiline FLR-SEC-01 & FLR-ARCH-03 + benign token_guide_seen exemption
+  const secCode = `
+class Store {
+  Future<void> save(SharedPreferences prefs, String token, Map<String, dynamic> json) async {
+    await prefs.setString(
+      'refresh_token',
+      token,
+    );
+    await prefs.setString('token_guide_seen', 'true');
+    final n = json['count']
+      as int;
+  }
+}
+`;
+  const secFindings = analyzeFileChanges({
+    filePath: 'apps/mobile/lib/src/auth/store.dart',
+    fullText: secCode,
+    addedLines: makeAddedMap(secCode),
+  });
+  assert.equal(secFindings.filter((f) => f.ruleId === 'FLR-SEC-01').length, 1);
+  assert.equal(secFindings.filter((f) => f.ruleId === 'FLR-ARCH-03').length, 1);
+
+  // 2. Monorepo sub-package test helper not scanned as production code
+  const monorepoTestFindings = analyzeFileChanges({
+    filePath: 'apps/mobile/test/support/fakes.dart',
+    fullText: secCode,
+    addedLines: makeAddedMap(secCode),
+  });
+  assert.equal(monorepoTestFindings.length, 0);
+
+  // 3. Diff parser: "\ No newline at end of file" line accuracy & quoted path unescaping
+  const diffWithNoNewline = [
+    'diff --git "a/lib/my dir/a.dart" "b/lib/my dir/a.dart"',
+    '--- "a/lib/my dir/a.dart"',
+    '+++ "b/lib/my dir/a.dart"',
+    '@@ -1 +1 @@',
+    '-final oldVal = 1;',
+    '\\ No newline at end of file',
+    '+final newVal = 2;',
+    '\\ No newline at end of file',
+  ].join('\n');
+  const parsedDiff = parseUnifiedDiffAddedLines(diffWithNoNewline);
+  assert.equal(parsedDiff.length, 1);
+  assert.equal(parsedDiff[0].filePath, 'lib/my dir/a.dart');
+  assert.equal(parsedDiff[0].addedLines.get(1), 'final newVal = 2;');
+  assert.equal(parsedDiff[0].addedLines.has(2), false);
+
+  // 4. Platform rules: debug AndroidManifest exempts cleartext; Info.plist checks only first tag after NSAllowsArbitraryLoads
+  const debugManifest = '<application android:usesCleartextTraffic="true" />';
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'android/app/src/debug/AndroidManifest.xml',
+      fullText: debugManifest,
+      addedLines: makeAddedMap(debugManifest),
+    }).filter((f) => f.ruleId === 'FLR-PLAT-01').length,
+    0,
+  );
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'android/app/src/main/AndroidManifest.xml',
+      fullText: debugManifest,
+      addedLines: makeAddedMap(debugManifest),
+    }).filter((f) => f.ruleId === 'FLR-PLAT-01').length,
+    1,
+  );
+
+  const safePlist = [
+    '<dict>',
+    '  <key>NSAllowsArbitraryLoads</key>',
+    '  <false/>',
+    '  <key>OtherFlag</key>',
+    '  <true/>',
+    '</dict>',
+  ].join('\n');
+  assert.equal(
+    analyzeFileChanges({
+      filePath: 'ios/Runner/Info.plist',
+      fullText: safePlist,
+      addedLines: makeAddedMap(safePlist),
+    }).filter((f) => f.ruleId === 'FLR-PLAT-01').length,
+    0,
+  );
+
+  // 5. FLR-PATCH-01: 2 distinct Timer fields with only 1 cancel() is flagged; 1 reused field passes
+  const twoTimersOneCancel = `
+class Polling {
+  Timer? _t1;
+  Timer? _t2;
+  void start() {
+    _t1 = Timer(Duration.zero, () {});
+    _t2 = Timer(Duration.zero, () {});
+  }
+  void dispose() {
+    _t1?.cancel();
+  }
+}
+`;
+  assert.ok(
+    analyzeFileChanges({
+      filePath: 'lib/src/polling.dart',
+      fullText: twoTimersOneCancel,
+      addedLines: makeAddedMap(twoTimersOneCancel),
+    }).some((f) => f.ruleId === 'FLR-PATCH-01'),
+  );
+
+  // 6. Tight domain/L3 word boundaries & monorepo web target
+  const dir = initTempGitRepo();
+  try {
+    const subFile = path.join(dir, 'apps/mobile/lib/src/features/home/presentation/pages/author_border_page.dart');
+    fs.mkdirSync(path.dirname(subFile), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'apps/mobile/web'), { recursive: true });
+    fs.writeFileSync(subFile, "import 'dart:io';\nclass AuthorBorderPage {}\n");
+
+    const report = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: false });
+    assert.equal(report.riskTier, 'L2');
+    assert.equal(report.triggeredDomains.includes('MEDIA'), false);
+    assert.equal(report.triggeredDomains.includes('PAY_AUTH'), false);
+    assert.equal(report.triggeredDomains.includes('TEST'), false);
+    assert.ok(report.findings.some((f) => f.ruleId === 'FLR-PLAT-01'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

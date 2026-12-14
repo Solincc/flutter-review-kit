@@ -43,10 +43,10 @@ link_path() {
   local src="$1"
   local dst="$2"
   mkdir -p "$(dirname "$dst")"
-  if [[ -L "$dst" ]]; then
-    rm "$dst"
+  if [[ -L "$dst" || -d "$dst" ]]; then
+    rm -rf "$dst"
   elif [[ -e "$dst" ]]; then
-    echo "⚠️  跳过非软链接既有路径（请手动确认）: $dst" >&2
+    echo "⚠️  跳过非软链接/非目录既有路径（请手动确认）: $dst" >&2
     return 0
   fi
   ln -s "$src" "$dst"
@@ -77,24 +77,28 @@ if [[ -d "$ALIAS_SKILL_SRC" ]]; then
   link_path "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.claude/skills/$ALIAS_SKILL_NAME"
 fi
 
-# 清理旧版已废弃的 Antigravity global_workflows/flr.md（现由 skills/flr 原生提供 /flr）
-if [[ -f "$HOME/.gemini/antigravity/global_workflows/flr.md" ]]; then
-  rm "$HOME/.gemini/antigravity/global_workflows/flr.md"
-  echo "   cleaned deprecated workflow: $HOME/.gemini/antigravity/global_workflows/flr.md"
-fi
+# 清理旧版已废弃的 Antigravity global_workflows/flr.md 与重复的 Claude command /flr（现由 skills/flr 统一提供 /flr）
+for deprecated in \
+  "$HOME/.gemini/antigravity/global_workflows/flr.md" \
+  "$HOME/.claude/commands/flr.md"
+do
+  if [[ -f "$deprecated" ]]; then
+    rm "$deprecated"
+    echo "   cleaned deprecated file: $deprecated"
+  fi
+done
 
-# Claude Code 个人斜杠命令 /flutter-review 与 /flr
+# Claude Code 个人斜杠命令 /flutter-review（薄转发到主 SKILL.md，保持单一事实源）
 mkdir -p "$HOME/.claude/commands"
 cat > "$HOME/.claude/commands/flutter-review.md" <<'EOF'
 ---
 description: Run Flutter pre-commit code review (P0/P1 only) before git commit.
 ---
 
-Load and strictly follow `$HOME/.agents/skills/flutter-pre-commit-review/SKILL.md`.
-Run `node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json` first (pass through `--uncommitted`, `--staged`, `--base <ref>`, commit SHA, or path if requested by the user), verify every suspected P0/P1 finding against full file context, group repeated issues by defect class, and report "No P0/P1 findings — ready to git commit." when clean.
+Load and strictly follow all 4 stages (including Stage 2 adversarial probes and Stage 4 output format) in `$HOME/.agents/skills/flutter-pre-commit-review/SKILL.md`.
+Pass through any user-specified scope or arguments (`--uncommitted`, `--staged`, `--base <ref>`, `<commit-sha>`, or `<path>`).
 EOF
-cp "$HOME/.claude/commands/flutter-review.md" "$HOME/.claude/commands/flr.md"
-echo "   command: $HOME/.claude/commands/flutter-review.md (+ /flr)"
+echo "   command: $HOME/.claude/commands/flutter-review.md"
 
 echo "==> 安装终端提交前预检指令 flr-review"
 link_path "$HOME/.agents/skills/$SKILL_NAME/scripts/pre_commit_guard.mjs" "$BIN_LINK"

@@ -30,7 +30,7 @@ node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mj
 
 Build a checklist from every entry in `reviewBundles` (already grouped by feature/module/layer). For each bundle:
 1. Inspect the diff (`git --no-pager diff` / full file for untracked files) and enough surrounding code to understand intent.
-2. Read `references/adversarial_probes.md` for the domains present in `triggeredDomains` and **actively try to break** the implementation with concrete hostile sequences (sibling-path parity, write/payment timeouts & idempotency, malformed paste inputs, `PopScope`/exit-animation races, widget tree swaps unmounting native views, A→B→A cancel races, account-switch/session cache leaks, audio focus/surface handoff, `resumed` bypassing dialogs, 320px + 200% font scale).
+2. Read `$HOME/.agents/skills/flutter-pre-commit-review/references/adversarial_probes.md` for the domains present in `triggeredDomains` and **actively try to break** the implementation with concrete hostile sequences (sibling-path parity, write/payment timeouts & idempotency, malformed paste inputs, `PopScope`/exit-animation races, widget tree swaps unmounting native views, A→B→A cancel races, account-switch/session cache leaks, audio focus/surface handoff, `resumed` bypassing dialogs, 320px + 200% font scale).
 3. Trace affected callers and deleted/changed interfaces outside the diff to verify before/after behavior.
 4. Mark every file in the bundle `reviewed` (or `skipped` with reason). Do NOT stop at the first defect.
 

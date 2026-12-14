@@ -21,7 +21,7 @@
 
 ## 30 秒上手
 
-> **前提**：本机已安装 Node.js `>= 22` 和 Git `>= 2.30`（零第三方 npm 依赖）。
+> **前提**：本机已安装 Node.js `>= 22` 和 Git `>= 2.38`（零第三方 npm 依赖；旧版 Git `< 2.38` 会自动降级兼容合并冲突预检）。
 
 ### 第 1 步：下载并安装
 
@@ -68,8 +68,12 @@ cd $HOME\flutter-review-kit
 ### 第 3 步：更新与卸载
 
 ```bash
-cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚本同步最新文件
-~/flutter-review-kit/uninstall.sh                    # 随时一键卸载
+cd ~/flutter-review-kit && git pull && ./install.sh  # macOS / Linux 更新同步
+~/flutter-review-kit/uninstall.sh                    # macOS / Linux 一键卸载
+```
+```powershell
+cd $HOME\flutter-review-kit; git pull; .\install.ps1 # Windows 更新同步
+.\uninstall.ps1                                      # Windows 一键卸载
 ```
 
 ---
@@ -83,7 +87,7 @@ cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚�
 1. **`extra_rules.md`（AI 专属红线，建议 ≤ 30 行）**  
    每次跑 `flutter-pre-commit-review` 时自动优先加载，写你们项目的特有禁令（如 401 状态机、支付开关、UIKit 组件规范等）。
 2. **`extra_checks.sh`（本机联动脚本）**  
-   在未提交/暂存模式有逻辑源码或 `.arb` 改动时自动由 `bash` 执行（非零退出即报 `P0 / FLR-ARCH-01`）；排查单个文件或历史提交时可显式加 `--with-repo-checks` 联动触发（注意：`--with-repo-checks` 始终校验**当前工作区磁盘现状**，不会检出或回放历史 commit 快照，在历史提交模式下仅用于辅助核对当前分支是否仍存在门禁报错）：
+   在默认 `branch`、未提交（`--uncommitted`）及暂存（`--staged`）模式有逻辑源码或 `.arb` 改动时自动由 `bash` 执行（非零退出即报 `P0 / FLR-ARCH-01`）；排查单个文件或历史提交时可显式加 `--with-repo-checks` 联动触发（注意：`--with-repo-checks` 始终校验**当前工作区磁盘现状**，不会检出或回放历史 commit 快照，在历史提交模式下仅用于辅助核对当前分支是否仍存在门禁报错）：
    ```bash
    #!/usr/bin/env bash
    set -euo pipefail
