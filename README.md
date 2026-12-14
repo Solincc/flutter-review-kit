@@ -45,19 +45,20 @@ cd $HOME\flutter-review-kit
   - **Codex**：敲 `$fl` 回车选 **`$flutter-pre-commit-review`**（Codex 原生 `$` Skill 补全），再补充范围即可
   - **Antigravity**：敲 `/fl` 回车选 **`/flr`**（或直接说「做一下提交前审查」）
   - 常用一句话示例：
-    - 审当前没提交的代码：`/flr`（或 `$flutter-pre-commit-review`）
-    - 审当前分支所有已提交但未 PR 的代码：`/flr --base origin/main`
+    - 默认直接审当前分支（自动识别所基于的分支如 `dev/2.0.0` / `origin/main`，一并审所有已提交未 PR + 未提交改动）：`/flr`（或 `$flutter-pre-commit-review`）
+    - 只审未提交改动 / 暂存区：`/flr --uncommitted` 或 `/flr --staged`
+    - 手动指定基线分支：`/flr --base origin/main`
     - 审某个已合并的 PR 或提交：`/flr a1b2c3d`
     - 审某个指定模块或文件：`/flr lib/features/live`
     - 审整个项目的全部代码：`/flr lib`（全量体检建议先跑脚本定位模块再分块深审）
 - **方式 B：在终端 1 秒快速体检**（只跑第一道确定性脚本）：
   ```bash
-  flr-review                    # 1. 提交前：扫描当前全部未提交改动（含新建文件）
-  flr-review --staged           # 2. 暂存区：只扫描已经 git add 的改动
-  flr-review --base origin/main # 3. 发 PR 前：扫描当前分支相对基线分支的所有已提交改动
-  flr-review a1b2c3d            # 4. 查历史：自动识别普通提交或合并 PR，回放该次改动
-  flr-review lib/features/live  # 5. 查模块：直接扫描指定目录或单个文件现状
-  flr-review lib                # 6. 查全仓：全量扫描 lib/（或 flr-review . 扫描全仓 Dart 代码）
+  flr-review                    # 1. 默认：自动识别当前分支基线（如 dev/2.0.0 / main），审全部已提交未 PR + 未提交改动
+  flr-review --uncommitted      # 2. 仅工作区：只扫描相对 HEAD 的未提交改动（含新建文件）
+  flr-review --staged           # 3. 暂存区：只扫描已经 git add 的改动
+  flr-review --base origin/main # 4. 指定基线：手动指定对比基线分支（也可用 git config flr.baseBranch 固定）
+  flr-review a1b2c3d            # 5. 查历史：自动识别普通提交或合并 PR，回放该次改动
+  flr-review lib/features/live  # 6. 查模块：直接扫描指定目录或单个文件现状（flr-review lib 查全仓）
   ```
 
 > 若终端提示找不到 `flr-review`，把 `export PATH="$HOME/.local/bin:$PATH"` 加到 `~/.zshrc` 或 `~/.bashrc` 即可。

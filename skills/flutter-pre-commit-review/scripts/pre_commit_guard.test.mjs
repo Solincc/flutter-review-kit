@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, collapseRepeatedFindings, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, collapseRepeatedFindings, detectBranchBaseRef, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -515,4 +515,46 @@ test('formatHumanReport groups P0 blocking must-fix items before P1 suggested fi
     findings: [],
   });
   assert.ok(cleanText.includes('✅ 无阻塞与建议修复项'));
+});
+
+test('Default branch mode auto-detects base branch (e.g. dev/2.0.0) and scans committed + uncommitted + untracked changes', () => {
+  const dir = initTempGitRepo();
+  try {
+    // Advance dev/2.0.0 ahead of main
+    execFileSync('git', ['checkout', '-b', 'dev/2.0.0'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'lib_base.txt'), 'base\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: dev 2.0.0 base'], { cwd: dir, stdio: 'ignore' });
+
+    // Sitting directly on dev/2.0.0 should NOT diff against main; falls back to uncommitted
+    assert.equal(detectBranchBaseRef(dir), null);
+    const onBaseReport = runPreCommitGuard({ cwd: dir, runRepoChecks: false });
+    assert.equal(onBaseReport.mode, 'uncommitted');
+    assert.equal(onBaseReport.changedFileCount, 0);
+
+    // Branch feature/deposit from dev/2.0.0
+    execFileSync('git', ['checkout', '-b', 'feature/deposit'], { cwd: dir, stdio: 'ignore' });
+
+    // 1) Committed-but-not-PR change
+    const committedFile = path.join(dir, 'lib/committed_bad.dart');
+    fs.mkdirSync(path.dirname(committedFile), { recursive: true });
+    fs.writeFileSync(committedFile, "class C { void s(SharedPreferences p) { p.setString('access_token', 'x'); } }\n");
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: add committed file'], { cwd: dir, stdio: 'ignore' });
+
+    // 2) Untracked uncommitted change
+    const untrackedFile = path.join(dir, 'lib/untracked_bad.dart');
+    fs.writeFileSync(untrackedFile, "class U { void s(SharedPreferences p) { p.setString('refresh_token', 'y'); } }\n");
+
+    assert.equal(detectBranchBaseRef(dir), 'dev/2.0.0');
+    const report = runPreCommitGuard({ cwd: dir, runRepoChecks: false });
+    assert.equal(report.mode, 'branch');
+    assert.equal(report.baseRef, 'dev/2.0.0');
+    assert.equal(report.changedFileCount, 2);
+    assert.equal(report.summary.p0, 2);
+    assert.ok(report.findings.some((f) => f.file === 'lib/committed_bad.dart'));
+    assert.ok(report.findings.some((f) => f.file === 'lib/untracked_bad.dart'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

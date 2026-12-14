@@ -4,7 +4,8 @@
  * Zero external npm dependencies (requires Node.js >= 22).
  *
  * Usage:
- *   flr-review [commit-or-path]        # Scan uncommitted workspace, a commit/PR, or a file/dir
+ *   flr-review [commit-or-path]        # Default: auto-detect base branch (all branch commits + uncommitted); or scan a commit/PR/path
+ *   flr-review --uncommitted           # Scan uncommitted workspace only (staged + unstaged + untracked vs HEAD)
  *   flr-review --staged                # Scan staged index only
  *   flr-review --base <ref> [--head H] # Scan branch/PR range against base ref
  *   flr-review --repo <dir>            # Target repository working directory
@@ -900,7 +901,7 @@ export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarge
 }
 
 function readTargetFileContent({ cwd, mode, headRef, filePath }) {
-  if (mode === 'uncommitted') {
+  if (mode === 'uncommitted' || mode === 'branch') {
     const abs = path.join(cwd, filePath);
     return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
   }
@@ -996,6 +997,77 @@ function walkDartFiles(dir, out = []) {
   return out;
 }
 
+const BASE_BRANCH_NAME_PATTERNS = [
+  /^(?:main|master|develop|dev|trunk|staging)$/i,
+  /^(?:dev|test|release|staging|hotfix)\/.+$/i,
+];
+
+function stripOriginPrefix(ref) {
+  return ref.startsWith('origin/') ? ref.slice('origin/'.length) : ref;
+}
+
+function isBaseBranchName(ref, originHeadShort = null) {
+  const short = stripOriginPrefix(ref);
+  if (originHeadShort && short === originHeadShort) return true;
+  return BASE_BRANCH_NAME_PATTERNS.some((re) => re.test(short));
+}
+
+export function detectBranchBaseRef(repoRoot) {
+  const explicit = (process.env.FLR_BASE_BRANCH || tryGit(['config', '--get', 'flr.baseBranch'], repoRoot) || '').trim();
+  if (explicit && tryGit(['rev-parse', '--verify', `${explicit}^{commit}`], repoRoot)) {
+    return explicit;
+  }
+
+  const currentBranch = tryGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+  if (!currentBranch || currentBranch === 'HEAD') return null;
+
+  const originHeadRef = tryGit(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], repoRoot);
+  const originHeadShort = originHeadRef ? stripOriginPrefix(originHeadRef) : null;
+  if (isBaseBranchName(currentBranch, originHeadShort)) return null;
+
+  const headCommit = tryGit(['rev-parse', '--verify', 'HEAD'], repoRoot);
+  if (!headCommit) return null;
+
+  const currentUpstream = tryGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], repoRoot);
+  const refsRaw = tryGit(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin', 'refs/heads'], repoRoot) || '';
+  const excluded = new Set([currentBranch, `origin/${currentBranch}`, 'origin/HEAD', 'origin']);
+  if (currentUpstream) excluded.add(currentUpstream);
+
+  const candidates = refsRaw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((ref) => ref && !excluded.has(ref));
+
+  const scoreRef = (ref, allowZeroAhead) => {
+    const mergeBase = tryGit(['merge-base', ref, 'HEAD'], repoRoot);
+    if (!mergeBase) return null;
+    const ahead = Number(tryGit(['rev-list', '--count', `${mergeBase}..HEAD`], repoRoot));
+    if (!Number.isFinite(ahead)) return null;
+    if (ahead === 0 && !allowZeroAhead) return null;
+    const behind = Number(tryGit(['rev-list', '--count', `${mergeBase}..${ref}`], repoRoot)) || 0;
+    const isRemote = ref.startsWith('origin/') ? 0 : 1;
+    return { ref, ahead, behind, isRemote };
+  };
+
+  const pickBest = (list) => {
+    if (list.length === 0) return null;
+    list.sort((a, b) => (a.ahead - b.ahead) || (a.isRemote - b.isRemote) || (a.behind - b.behind) || a.ref.localeCompare(b.ref));
+    return list[0].ref;
+  };
+
+  const baseCandidates = candidates
+    .filter((ref) => isBaseBranchName(ref, originHeadShort))
+    .map((ref) => scoreRef(ref, true))
+    .filter(Boolean);
+  const bestBase = pickBest(baseCandidates);
+  if (bestBase) return bestBase;
+
+  const fallbackCandidates = candidates
+    .map((ref) => scoreRef(ref, false))
+    .filter(Boolean);
+  return pickBest(fallbackCandidates);
+}
+
 export function resolveCommitTarget(cwd, ref) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd) || cwd;
   const full = tryGit(['rev-parse', '--verify', `${ref}^{commit}`], repoRoot);
@@ -1033,11 +1105,13 @@ function collectUntrackedEntries(repoRoot) {
   return entries;
 }
 
-export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false, mergeCommitInfo = null } = {}) {
+export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false, mergeCommitInfo = null } = {}) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
   if (!repoRoot) throw new Error(`当前目录不是 Git 仓库：${cwd}`);
 
   const hasHead = tryGit(['rev-parse', '--verify', 'HEAD'], repoRoot) !== null;
+  let effectiveMode = mode;
+  let effectiveBaseRef = baseRef;
   let parsedFiles = [];
 
   if (mode === 'staged') {
@@ -1066,6 +1140,21 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
       text.split(/\r?\n/).forEach((l, i) => addedLines.set(i + 1, l));
       return { filePath: rel, addedLines, preloadedText: text };
     });
+  } else if (mode === 'branch') {
+    const detectedBase = hasHead ? detectBranchBaseRef(repoRoot) : null;
+    if (detectedBase) {
+      effectiveBaseRef = detectedBase;
+      const left = tryGit(['merge-base', detectedBase, 'HEAD'], repoRoot) || detectedBase;
+      parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', left, '-U0', '--diff-filter=ACMRT'], repoRoot));
+    } else {
+      effectiveMode = 'uncommitted';
+      const args = hasHead ? ['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT'];
+      parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
+    }
+    const seen = new Set(parsedFiles.map((f) => f.filePath));
+    for (const u of collectUntrackedEntries(repoRoot)) {
+      if (!seen.has(u.filePath)) parsedFiles.push(u);
+    }
   } else {
     const args = hasHead ? ['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT'];
     parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
@@ -1111,7 +1200,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     const needText =
       isPlatformConfig ||
       (!isGeneratedPath(n) && n.endsWith('.dart') && !n.startsWith('test/') && !n.startsWith('integration_test/') && !n.endsWith('_test.dart'));
-    const fullText = needText ? (entry.preloadedText ?? readTargetFileContent({ cwd: repoRoot, mode, headRef, filePath: entry.filePath })) : '';
+    const fullText = needText ? (entry.preloadedText ?? readTargetFileContent({ cwd: repoRoot, mode: effectiveMode, headRef, filePath: entry.filePath })) : '';
     const hasWebTarget = fs.existsSync(path.join(repoRoot, 'web'));
     if (fullText !== null) {
       if (/\b(?:dart:io|Platform\.is|defaultTargetPlatform|kIsWeb|MethodChannel|EventChannel)\b/.test(fullText)) {
@@ -1152,9 +1241,9 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
 
   return {
     repoRoot,
-    mode,
-    baseRef,
-    headRef: mode === 'range' ? headRef : mode,
+    mode: effectiveMode,
+    baseRef: effectiveBaseRef,
+    headRef: effectiveMode === 'range' ? headRef : effectiveMode,
     changedFileCount: changedPaths.length,
     nonGeneratedAddedLines,
     riskTier,
@@ -1174,7 +1263,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
 }
 
 function parseCliArgs(argv) {
-  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, forceRepoChecks: false, mergeCommitInfo: null, cwd: process.cwd() };
+  const opts = { mode: 'branch', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, forceRepoChecks: false, mergeCommitInfo: null, cwd: process.cwd() };
   const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -1187,7 +1276,7 @@ function parseCliArgs(argv) {
     else if (a === '--with-repo-checks') { opts.runRepoChecks = true; opts.forceRepoChecks = true; }
     else if (a === '--repo') opts.cwd = argv[++i];
     else if (a === '-h' || a === '--help') {
-      console.log('Usage: flr-review [commit-or-path] [--staged | --base <ref> [--head <ref>]] [--repo <dir>] [--json] [--with-repo-checks | --no-repo-checks]');
+      console.log('Usage: flr-review [commit-or-path] [--uncommitted | --staged | --base <ref> [--head <ref>]] [--repo <dir>] [--json] [--with-repo-checks | --no-repo-checks]');
       process.exit(0);
     } else if (a.startsWith('-')) throw new Error(`未知参数：${a}`);
     else positionals.push(a);
@@ -1217,7 +1306,7 @@ function parseCliArgs(argv) {
   }
 
   if (opts.runRepoChecks === null) {
-    opts.runRepoChecks = opts.mode === 'uncommitted' || opts.mode === 'staged';
+    opts.runRepoChecks = opts.mode === 'branch' || opts.mode === 'uncommitted' || opts.mode === 'staged';
   }
   return opts;
 }
@@ -1228,7 +1317,8 @@ export function formatHumanReport(report) {
   }
   const lines = [];
   const { p0, p1 } = report.summary;
-  lines.push(`[FLR Pre-Commit] 模式: ${report.mode} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`);
+  const modeLabel = report.mode === 'branch' && report.baseRef ? `branch (基线: ${report.baseRef})` : report.mode;
+  lines.push(`[FLR Pre-Commit] 模式: ${modeLabel} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`);
   const verdict = p0 > 0
     ? `❌ 存在 ${p0} 项阻塞必须修复${p1 > 0 ? `，${p1} 项建议修复` : ''}`
     : p1 > 0

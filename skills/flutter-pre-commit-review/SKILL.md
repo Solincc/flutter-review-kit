@@ -14,7 +14,7 @@ metadata:
 
 > **5 Disciplines**:
 > 1. **Code over prose**: Never re-check rules `pre_commit_guard.mjs` already covers.
-> 2. **Strict diff scope**: Audit ONLY uncommitted changes (or `--base` range); read callers only to verify findings; ignore pre-existing debt.
+> 2. **Strict diff scope**: By default, audit all changes since the current branch's auto-detected base branch (committed-but-not-PR'd + uncommitted + untracked; falls back to uncommitted-only on base branches), or the explicit `--uncommitted` / `--staged` / `--base` / `<commit>` / `<path>` scope; read callers only to verify findings; ignore pre-existing debt.
 > 3. **Fresh context**: Prefer running in a clean session (ideally a different model than the author).
 > 4. **Verify first**: Confirm every suspected defect against full file contents before reporting.
 > 5. **Root-cause over band-aid**: NEVER silence a finding with `if (x == null) return;`, `if (!mounted) return;`, `try/catch`, `?? default`, `Future.delayed`, or `Log.d`. Fix the upstream lifecycle, trigger timing, or state machine.
@@ -24,7 +24,7 @@ metadata:
 ```bash
 node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json
 ```
-Pass `--staged` for staged-only, a `<commit-sha>` / `<path>` if the user wants to inspect a specific commit, merged PR, or module directory, or `--base <ref>` for a branch sweep. Include returned `findings` verbatim; stop immediately if `changedFileCount === 0`. Load `projectOverrides` first (if non-empty) instead of reading huge root docs, and load `relatedSpecs` only when `riskTier != L1`.
+Pass no extra flags by default to automatically audit everything since the current branch's base branch (e.g. `dev/2.0.0` / `origin/main`: all branch commits + uncommitted + untracked; falls back to uncommitted-only on base branches). Pass `--uncommitted` for working-tree only, `--staged` for staged-only, a `<commit-sha>` / `<path>` for a specific commit/PR/module, or `--base <ref>` to override the base branch. Include returned `findings` verbatim; stop immediately if `changedFileCount === 0`. Load `projectOverrides` first (if non-empty) instead of reading huge root docs, and load `relatedSpecs` only when `riskTier != L1`.
 
 ## Step 2: Semantic Audit (Only Irreducible Judgment Calls in `triggeredDomains`)
 
