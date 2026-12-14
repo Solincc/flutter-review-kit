@@ -4,7 +4,7 @@
 
 支持 **Antigravity / Codex / Claude Code**，不污染目标项目文件，不劫持 `git commit` / `git push`，不拿格式和变量命名之类的废话烦你。
 
-> **推荐搭配（写前预防 + 提交前拦截）**：配合 [**`flutter-coding-kit`**](https://github.com/Solin-lucky/flutter-coding-kit)（`flutter-safe-coding`）从源头写对代码，再用本工具在提交前守门。两者通过「上下文分层 + 按需加载」协同工作，详情见 [多 Agent 上下文卫生与 Skill 分层指南](https://github.com/Solin-lucky/flutter-coding-kit/blob/main/docs/ai-context-hygiene-and-skills.md)。
+> **推荐搭配（写前预防 + 提交前拦截）**：配合 [**`flutter-coding-kit`**](https://github.com/Solincc/flutter-coding-kit)（`flutter-safe-coding`）从源头写对代码，再用本工具在提交前守门。两者通过「上下文分层 + 按需加载」协同工作，详情见 [多 Agent 上下文卫生与 Skill 分层指南](https://github.com/Solincc/flutter-coding-kit/blob/main/docs/ai-context-hygiene-and-skills.md)。
 
 ---
 
@@ -25,13 +25,13 @@
 
 **macOS / Linux：**
 ```bash
-git clone https://github.com/Solin-lucky/flutter-review-kit.git ~/flutter-review-kit
+git clone https://github.com/Solincc/flutter-review-kit.git ~/flutter-review-kit
 ~/flutter-review-kit/install.sh
 ```
 
 **Windows (PowerShell)：**
 ```powershell
-git clone https://github.com/Solin-lucky/flutter-review-kit.git $HOME\flutter-review-kit
+git clone https://github.com/Solincc/flutter-review-kit.git $HOME\flutter-review-kit
 cd $HOME\flutter-review-kit
 .\install.ps1
 ```
@@ -74,7 +74,7 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 1. **`extra_rules.md`（AI 专属红线，建议 ≤ 30 行）**  
    每次跑 `flutter-pre-commit-review` 时自动优先加载，写你们项目的特有禁令（如 401 状态机、支付开关、UIKit 组件规范等）。
 2. **`extra_checks.sh`（本机联动脚本）**  
-   在未提交/暂存模式有逻辑改动时自动由 `bash` 执行（非零退出即报 `P0 / FLR-ARCH-01`）；排查单个文件或历史提交时可显式加 `--with-repo-checks` 联动触发：
+   在未提交/暂存模式有逻辑源码或 `.arb` 改动时自动由 `bash` 执行（非零退出即报 `P0 / FLR-ARCH-01`）；排查单个文件或历史提交时可显式加 `--with-repo-checks` 联动触发（注意：`--with-repo-checks` 始终校验**当前工作区磁盘现状**，不会检出或回放历史 commit 快照，在历史提交模式下仅用于辅助核对当前分支是否仍存在门禁报错）：
    ```bash
    #!/usr/bin/env bash
    set -euo pipefail
@@ -102,7 +102,7 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 | | `FLR-ASYNC-03` | **P1** | `async` 方法 `await` 后直接访问 `ref`/`state`/`Navigator`（引导先查生命周期根因） |
 | | `FLR-ASYNC-04` | **P1** | `async` 方法 `await` 后直接跳路由且无防重状态（弱网连点重复入栈） |
 | | `FLR-ASYNC-05` | **P1** | 单个初始化方法内一口气并发/连续发起 `≥ 5` 个接口（请求风暴预警） |
-| **架构与测试** | `FLR-ARCH-01` | **P0** | 兼容串联目标仓库的列表项 N+1 远端读取门禁（若仓库存在对应脚本） |
+| **架构与测试** | `FLR-ARCH-01` | **P0** | 联动执行目标仓库远端读取门禁（`tool/check_component_remote_reads.sh`）及本机外挂脚本 `extra_checks.sh`（非零退出即阻断） |
 | | `FLR-ARCH-02` | **P1** | Presentation / Domain 层直接透传 `Map<String, dynamic>` / `Object?` |
 | | `FLR-ARCH-03` | **P1** | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double` 强转（线上易崩溃） |
 | | `FLR-ARCH-04` | **P1** | 修改核心逻辑 `≥ 15` 行却 `0` 测试变更，或单次非生成改动超 `800` 行 |

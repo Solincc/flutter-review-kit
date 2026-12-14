@@ -4,10 +4,12 @@
  * Zero external npm dependencies (requires Node.js >= 22).
  *
  * Usage:
- *   flr-review                         # Scan uncommitted workspace (staged + unstaged + untracked)
+ *   flr-review [commit-or-path]        # Scan uncommitted workspace, a commit/PR, or a file/dir
  *   flr-review --staged                # Scan staged index only
  *   flr-review --base <ref> [--head H] # Scan branch/PR range against base ref
+ *   flr-review --repo <dir>            # Target repository working directory
  *   flr-review --json                  # Structured JSON output for Agent Skills
+ *   flr-review --with-repo-checks      # Force running repo/local extra_checks.sh on current workspace
  *   flr-review --no-repo-checks        # Skip optional repo-local extra scripts
  */
 
@@ -937,20 +939,37 @@ export function getProjectOverrideDir(repoRoot) {
   return path.join(baseDir, projectName);
 }
 
+function formatScriptFailureSummary(error) {
+  const combined = [error.stderr, error.stdout]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join('\n');
+  if (!combined) return '脚本返回非零退出码（无输出）';
+  const lines = combined.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const summaryLine = lines.find((l) => /\bERROR:|failed/i.test(l));
+  const locLines = lines
+    .filter((l) => l !== summaryLine && (/^[-*]\s+\S+:\d+/.test(l) || /\.(dart|xml|plist|arb|yaml|yml|kt|swift|java|m|mm):\d+/.test(l)))
+    .slice(0, 3);
+  const parts = [];
+  if (summaryLine) parts.push(summaryLine);
+  parts.push(...locLines);
+  const text = parts.length > 0 ? parts.join(' ; ') : (lines[0] || combined.slice(0, 240));
+  return text.length > 600 ? `${text.slice(0, 597)}...` : text;
+}
+
 function runOptionalRepoChecks(cwd) {
   const findings = [];
   const runScript = (cmd, args, label, file) => {
     try {
       execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (error) {
-      const out = String(error.stderr || error.stdout || '').trim();
-      const firstLine = out.split(/\r?\n/).find((l) => /ERROR:|failed/i.test(l)) || out.split(/\r?\n/)[0] || out.slice(0, 240);
+      const summary = formatScriptFailureSummary(error);
       findings.push({
         severity: 'P0',
         ruleId: 'FLR-ARCH-01',
         file,
         line: 1,
-        message: `${label}失败：${firstLine}`,
+        message: `${label}失败：${summary}`,
         suggestion: '请修复上述项目门禁报错后再提交。',
       });
     }
@@ -1006,7 +1025,7 @@ function collectUntrackedEntries(repoRoot) {
   return entries;
 }
 
-export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true } = {}) {
+export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false } = {}) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
   if (!repoRoot) throw new Error(`当前目录不是 Git 仓库：${cwd}`);
 
@@ -1020,12 +1039,20 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     const left = tryGit(['merge-base', baseRef, headRef], repoRoot) || baseRef;
     parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', '-U0', '--diff-filter=ACMRT', left, headRef], repoRoot));
   } else if (mode === 'path') {
-    const absTarget = path.resolve(repoRoot, targetPath);
+    const resolvedRepoRoot = fs.realpathSync(repoRoot);
+    const fromCwd = path.resolve(cwd, targetPath);
+    const fromRoot = path.resolve(repoRoot, targetPath);
+    const absTarget = fs.existsSync(fromCwd) ? fromCwd : fromRoot;
     if (!fs.existsSync(absTarget)) throw new Error(`路径不存在：${targetPath}`);
-    const stat = fs.statSync(absTarget);
-    const files = stat.isDirectory() ? walkDartFiles(absTarget) : [absTarget];
+    const realTarget = fs.realpathSync(absTarget);
+    const relToRoot = path.relative(resolvedRepoRoot, realTarget);
+    if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
+      throw new Error(`路径位于当前仓库之外：${targetPath}`);
+    }
+    const stat = fs.statSync(realTarget);
+    const files = stat.isDirectory() ? walkDartFiles(realTarget) : [realTarget];
     parsedFiles = files.map((abs) => {
-      const rel = path.relative(repoRoot, abs).replaceAll('\\', '/');
+      const rel = path.relative(resolvedRepoRoot, abs).replaceAll('\\', '/');
       const text = fs.readFileSync(abs, 'utf8');
       const addedLines = new Map();
       text.split(/\r?\n/).forEach((l, i) => addedLines.set(i + 1, l));
@@ -1043,6 +1070,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
   const changedPaths = parsedFiles.map((f) => f.filePath);
   const findings = [];
   let nonGeneratedAddedLines = 0;
+  let logicAddedLines = 0;
   let coreLogicAddedLines = 0;
   let hasTestChanges = false;
   let hasLogicChanges = false;
@@ -1057,6 +1085,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
       nonGeneratedAddedLines += entry.addedLines.size;
       if (!isNonLogicDocPath(n)) {
         hasLogicChanges = true;
+        logicAddedLines += entry.addedLines.size;
         if (!n.startsWith('assets/') && HIGH_RISK_L3_PATTERNS.some((re) => re.test(n))) l3Hits.push(n);
       }
       for (const r of DOMAIN_PATH_RULES) {
@@ -1095,18 +1124,20 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     });
   }
 
-  if (nonGeneratedAddedLines > 800) {
+  if (logicAddedLines > 800) {
     findings.push({
       severity: 'P1',
       ruleId: 'FLR-ARCH-04',
       file: '(diff-summary)',
       line: 1,
-      message: `本次非生成源码净增 ${nonGeneratedAddedLines} 行（超过 800 行阈值），极易引发漏审。`,
+      message: `本次非生成源码净增 ${logicAddedLines} 行（超过 800 行阈值），极易引发漏审。`,
       suggestion: '建议拆分为更小的原子提交（先重构/底座，后业务功能）。',
     });
   }
 
-  if (runRepoChecks && hasLogicChanges) findings.push(...runOptionalRepoChecks(repoRoot));
+  const hasRepoCheckEligibleChanges = hasLogicChanges || changedPaths.some((p) => /\.arb$/i.test(p));
+  const shouldRunRepoChecks = forceRepoChecks ? changedPaths.length > 0 : (runRepoChecks && hasRepoCheckEligibleChanges);
+  if (shouldRunRepoChecks) findings.push(...runOptionalRepoChecks(repoRoot));
 
   const riskTier = l3Hits.length > 0 ? 'L3' : hasLogicChanges ? 'L2' : 'L1';
   const { localDocs, relatedSpecs, projectOverrides } = discoverLocalContext(repoRoot, changedPaths);
@@ -1124,6 +1155,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     localDocs,
     relatedSpecs,
     projectOverrides,
+    repoChecksExecuted: shouldRunRepoChecks,
     summary: {
       p0: findings.filter((f) => f.severity === 'P0').length,
       p1: findings.filter((f) => f.severity === 'P1').length,
@@ -1133,7 +1165,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
 }
 
 function parseCliArgs(argv) {
-  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, cwd: process.cwd() };
+  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, forceRepoChecks: false, cwd: process.cwd() };
   const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -1142,11 +1174,11 @@ function parseCliArgs(argv) {
     else if (a === '--base') { opts.mode = 'range'; opts.baseRef = argv[++i]; }
     else if (a === '--head') opts.headRef = argv[++i];
     else if (a === '--json') opts.json = true;
-    else if (a === '--no-repo-checks') opts.runRepoChecks = false;
-    else if (a === '--with-repo-checks') opts.runRepoChecks = true;
+    else if (a === '--no-repo-checks') { opts.runRepoChecks = false; opts.forceRepoChecks = false; }
+    else if (a === '--with-repo-checks') { opts.runRepoChecks = true; opts.forceRepoChecks = true; }
     else if (a === '--repo') opts.cwd = argv[++i];
     else if (a === '-h' || a === '--help') {
-      console.log('Usage: flr-review [commit-or-path] [--staged | --base <ref> [--head <ref>]] [--json] [--no-repo-checks]');
+      console.log('Usage: flr-review [commit-or-path] [--staged | --base <ref> [--head <ref>]] [--repo <dir>] [--json] [--with-repo-checks | --no-repo-checks]');
       process.exit(0);
     } else if (a.startsWith('-')) throw new Error(`未知参数：${a}`);
     else positionals.push(a);
@@ -1183,6 +1215,8 @@ function printHumanReport(report) {
   console.log(`[FLR Pre-Commit] 模式: ${report.mode} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`);
   console.log(`[P0: ${report.summary.p0} | P1: ${report.summary.p1}]`);
   if (report.triggeredDomains.length > 0) console.log(`命中审查域: ${report.triggeredDomains.join(', ')}`);
+  if (report.projectOverrides.length > 0) console.log(`本机专属规则: ${report.projectOverrides.join(', ')}`);
+  if (report.mode === 'range' && report.repoChecksExecuted) console.log('ℹ️  提示：--with-repo-checks 校验的是当前工作区磁盘现状，而非历史提交快照。');
   if (report.l3Hits.length > 0) console.log(`⚠️  触达 L3 高危路径: ${report.l3Hits.slice(0, 6).join(', ')}`);
   if (report.findings.length === 0) {
     console.log('✅ Layer 1 确定性检查通过（No P0/P1 findings）。');

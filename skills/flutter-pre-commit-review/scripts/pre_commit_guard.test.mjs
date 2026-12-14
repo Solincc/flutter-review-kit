@@ -354,3 +354,103 @@ test('getProjectOverrideDir resolves main repo name for differently-named linked
     fs.rmSync(overridesRoot, { recursive: true, force: true });
   }
 });
+
+test('UP-01: .arb-only changes run extra_checks.sh (auto & forceRepoChecks) without triggering FLR-ARCH-04 >800 lines', () => {
+  const dir = initTempGitRepo();
+  const overridesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-projects-arb-'));
+  const prevEnv = process.env.FLR_PROJECTS_DIR;
+  process.env.FLR_PROJECTS_DIR = overridesRoot;
+
+  try {
+    const projectOverrideDir = path.join(overridesRoot, path.basename(dir));
+    fs.mkdirSync(projectOverrideDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectOverrideDir, 'extra_checks.sh'),
+      '#!/usr/bin/env bash\necho "ERROR: l10n strict failed" >&2\nexit 1\n',
+      { mode: 0o644 },
+    );
+
+    const arbPath = path.join(dir, 'lib/src/l10n/app_zh.arb');
+    fs.mkdirSync(path.dirname(arbPath), { recursive: true });
+    const entries = Array.from({ length: 850 }, (_, i) => `  "k_${i}": "值_${i}"`).join(',\n');
+    fs.writeFileSync(arbPath, `{\n${entries}\n}\n`);
+
+    const uncommittedReport = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: true });
+    assert.equal(uncommittedReport.repoChecksExecuted, true);
+    assert.ok(uncommittedReport.findings.some((f) => f.ruleId === 'FLR-ARCH-01' && f.message.includes('l10n strict failed')));
+    assert.equal(uncommittedReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04'), false);
+
+    const forcedPathReport = runPreCommitGuard({
+      cwd: dir,
+      mode: 'path',
+      targetPath: 'lib/src/l10n/app_zh.arb',
+      runRepoChecks: true,
+      forceRepoChecks: true,
+    });
+    assert.equal(forcedPathReport.repoChecksExecuted, true);
+    assert.ok(forcedPathReport.findings.some((f) => f.ruleId === 'FLR-ARCH-01' && f.message.includes('l10n strict failed')));
+    assert.equal(forcedPathReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04'), false);
+  } finally {
+    if (prevEnv === undefined) delete process.env.FLR_PROJECTS_DIR;
+    else process.env.FLR_PROJECTS_DIR = prevEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(overridesRoot, { recursive: true, force: true });
+  }
+});
+
+test('UP-03: extra_checks.sh failure preserves stdout file:line details alongside stderr summary', () => {
+  const dir = initTempGitRepo();
+  const overridesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-projects-out-'));
+  const prevEnv = process.env.FLR_PROJECTS_DIR;
+  process.env.FLR_PROJECTS_DIR = overridesRoot;
+
+  try {
+    const projectOverrideDir = path.join(overridesRoot, path.basename(dir));
+    fs.mkdirSync(projectOverrideDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectOverrideDir, 'extra_checks.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'echo "  - lib/src/a.dart:12: Cross-feature dependency."',
+        'echo "Architecture boundaries failed with exit code 1." >&2',
+        'exit 1',
+      ].join('\n'),
+      { mode: 0o644 },
+    );
+
+    const dartFile = path.join(dir, 'lib/src/a.dart');
+    fs.mkdirSync(path.dirname(dartFile), { recursive: true });
+    fs.writeFileSync(dartFile, 'void a() {}\n');
+
+    const report = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: true });
+    const checkFinding = report.findings.find((f) => f.ruleId === 'FLR-ARCH-01');
+    assert.ok(checkFinding);
+    assert.ok(checkFinding.message.includes('Architecture boundaries failed'));
+    assert.ok(checkFinding.message.includes('lib/src/a.dart:12'));
+  } finally {
+    if (prevEnv === undefined) delete process.env.FLR_PROJECTS_DIR;
+    else process.env.FLR_PROJECTS_DIR = prevEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(overridesRoot, { recursive: true, force: true });
+  }
+});
+
+test('UP-05: path mode resolves relative paths from repository subdirectories', () => {
+  const dir = initTempGitRepo();
+  try {
+    const subDir = path.join(dir, 'lib/sub');
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(subDir, 'bad.dart'),
+      "class Bad { void save(SharedPreferences p) { p.setString('access_token', 'x'); } }\n",
+    );
+
+    const report = runPreCommitGuard({ cwd: subDir, mode: 'path', targetPath: 'bad.dart', runRepoChecks: false });
+    assert.equal(report.changedFileCount, 1);
+    assert.equal(report.summary.p0, 1);
+    assert.equal(report.findings[0].ruleId, 'FLR-SEC-01');
+    assert.equal(report.findings[0].file, 'lib/sub/bad.dart');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
