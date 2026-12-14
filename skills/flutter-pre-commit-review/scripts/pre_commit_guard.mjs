@@ -923,9 +923,18 @@ function discoverLocalContext(cwd, changedPaths) {
   return { localDocs, relatedSpecs: relatedSpecs.slice(0, 12), projectOverrides };
 }
 
-function getProjectOverrideDir(repoRoot) {
+export function getProjectOverrideDir(repoRoot) {
   const baseDir = process.env.FLR_PROJECTS_DIR || path.join(os.homedir(), '.config', 'flr-projects');
-  return path.join(baseDir, path.basename(path.resolve(repoRoot)));
+  const resolvedRoot = path.resolve(repoRoot);
+  let projectName = path.basename(resolvedRoot);
+  const commonDirRaw = tryGit(['rev-parse', '--git-common-dir'], resolvedRoot);
+  if (commonDirRaw) {
+    const commonDir = path.resolve(resolvedRoot, commonDirRaw);
+    if (path.basename(commonDir) === '.git') {
+      projectName = path.basename(path.dirname(commonDir));
+    }
+  }
+  return path.join(baseDir, projectName);
 }
 
 function runOptionalRepoChecks(cwd) {

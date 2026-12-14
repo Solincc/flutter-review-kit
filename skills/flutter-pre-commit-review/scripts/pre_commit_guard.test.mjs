@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, collapseRepeatedFindings, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, collapseRepeatedFindings, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -298,5 +298,59 @@ test('resolveCommitTarget & path mode support one-arg commit/PR and directory sc
     assert.equal(pathReport.summary.p0, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getProjectOverrideDir resolves main repo name for differently-named linked worktrees and falls back for custom/non-git dirs', () => {
+  const mainRepo = initTempGitRepo();
+  const wtParent = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-wt-parent-'));
+  const linkedWt = path.join(wtParent, 'totally-different-worktree-name');
+  const bareParent = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-bare-parent-'));
+  const bareRepo = path.join(bareParent, 'custom-repo.git');
+  const bareWt = path.join(bareParent, 'bare-checkout-name');
+  const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-non-git-'));
+  const overridesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'flr-projects-wt-'));
+  const prevEnv = process.env.FLR_PROJECTS_DIR;
+  process.env.FLR_PROJECTS_DIR = overridesRoot;
+
+  try {
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/wt-test', linkedWt], { cwd: mainRepo, stdio: 'ignore' });
+    assert.equal(getProjectOverrideDir(linkedWt), path.join(overridesRoot, path.basename(mainRepo)));
+
+    const projectOverrideDir = path.join(overridesRoot, path.basename(mainRepo));
+    fs.mkdirSync(projectOverrideDir, { recursive: true });
+    const rulesPath = path.join(projectOverrideDir, 'extra_rules.md');
+    const checksPath = path.join(projectOverrideDir, 'extra_checks.sh');
+    fs.writeFileSync(rulesPath, '# Worktree rule\n');
+    fs.writeFileSync(checksPath, '#!/usr/bin/env bash\necho "ERROR: OVERLAY_DOC_PROBE" >&2\nexit 1\n', { mode: 0o644 });
+
+    const wtDart = path.join(linkedWt, 'lib/wt_sample.dart');
+    fs.mkdirSync(path.dirname(wtDart), { recursive: true });
+    fs.writeFileSync(wtDart, 'void main() {}\n');
+
+    const defaultPathReport = runPreCommitGuard({ cwd: linkedWt, mode: 'path', targetPath: 'lib/wt_sample.dart', runRepoChecks: false });
+    assert.deepEqual(defaultPathReport.projectOverrides, [rulesPath]);
+    assert.equal(defaultPathReport.findings.some((f) => f.message.includes('OVERLAY_DOC_PROBE')), false);
+
+    const checkedPathReport = runPreCommitGuard({ cwd: linkedWt, mode: 'path', targetPath: 'lib/wt_sample.dart', runRepoChecks: true });
+    assert.deepEqual(checkedPathReport.projectOverrides, [rulesPath]);
+    assert.ok(checkedPathReport.findings.some((f) => f.ruleId === 'FLR-ARCH-01' && f.file === checksPath && f.message.includes('OVERLAY_DOC_PROBE')));
+
+    // Custom common dir name (bare repo ending in .git instead of /.git) falls back to checkout basename
+    execFileSync('git', ['clone', '--bare', mainRepo, bareRepo], { stdio: 'ignore' });
+    execFileSync('git', ['worktree', 'add', '--detach', bareWt], { cwd: bareRepo, stdio: 'ignore' });
+    assert.equal(getProjectOverrideDir(bareWt), path.join(overridesRoot, path.basename(bareWt)));
+
+    // Non-git directory falls back to basename
+    assert.equal(getProjectOverrideDir(nonGitDir), path.join(overridesRoot, path.basename(nonGitDir)));
+  } finally {
+    if (prevEnv === undefined) delete process.env.FLR_PROJECTS_DIR;
+    else process.env.FLR_PROJECTS_DIR = prevEnv;
+    try { execFileSync('git', ['worktree', 'remove', '--force', linkedWt], { cwd: mainRepo, stdio: 'ignore' }); } catch {}
+    fs.rmSync(mainRepo, { recursive: true, force: true });
+    fs.rmSync(wtParent, { recursive: true, force: true });
+    fs.rmSync(bareParent, { recursive: true, force: true });
+    fs.rmSync(nonGitDir, { recursive: true, force: true });
+    fs.rmSync(overridesRoot, { recursive: true, force: true });
   }
 });
