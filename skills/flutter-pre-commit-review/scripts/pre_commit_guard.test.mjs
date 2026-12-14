@@ -454,3 +454,30 @@ test('UP-05: path mode resolves relative paths from repository subdirectories', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('resolveCommitTarget identifies merge commits and exposes both parents for reverse-merge guidance', () => {
+  const dir = initTempGitRepo();
+  try {
+    execFileSync('git', ['checkout', '-b', 'feat/a'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: a'], { cwd: dir, stdio: 'ignore' });
+    const featTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
+    execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'b\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: b'], { cwd: dir, stdio: 'ignore' });
+    const mainTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
+    execFileSync('git', ['merge', '--no-ff', 'feat/a', '-m', 'merge feat/a'], { cwd: dir, stdio: 'ignore' });
+    const mergeTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
+
+    const target = resolveCommitTarget(dir, mergeTip);
+    assert.equal(target.isMergeCommit, true);
+    assert.equal(target.mergeCommit, mergeTip);
+    assert.deepEqual(target.mergeParents, [mainTip, featTip]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

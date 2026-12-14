@@ -1002,9 +1002,17 @@ export function resolveCommitTarget(cwd, ref) {
   if (!full) return null;
   const parentsLine = tryGit(['rev-list', '--parents', '-n', '1', full], repoRoot) || '';
   const parts = parentsLine.trim().split(/\s+/);
-  if (parts.length >= 3) return { baseRef: parts[1], headRef: parts[2] };
-  if (parts.length === 2) return { baseRef: parts[1], headRef: full };
-  return { baseRef: full, headRef: full };
+  if (parts.length >= 3) {
+    return {
+      baseRef: parts[1],
+      headRef: parts[2],
+      isMergeCommit: true,
+      mergeCommit: full,
+      mergeParents: [parts[1], parts[2]],
+    };
+  }
+  if (parts.length === 2) return { baseRef: parts[1], headRef: full, isMergeCommit: false };
+  return { baseRef: full, headRef: full, isMergeCommit: false };
 }
 
 function collectUntrackedEntries(repoRoot) {
@@ -1025,7 +1033,7 @@ function collectUntrackedEntries(repoRoot) {
   return entries;
 }
 
-export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false } = {}) {
+export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false, mergeCommitInfo = null } = {}) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
   if (!repoRoot) throw new Error(`当前目录不是 Git 仓库：${cwd}`);
 
@@ -1156,6 +1164,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
     relatedSpecs,
     projectOverrides,
     repoChecksExecuted: shouldRunRepoChecks,
+    ...(mergeCommitInfo ? { mergeCommitInfo } : {}),
     summary: {
       p0: findings.filter((f) => f.severity === 'P0').length,
       p1: findings.filter((f) => f.severity === 'P1').length,
@@ -1165,7 +1174,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'uncommitted', b
 }
 
 function parseCliArgs(argv) {
-  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, forceRepoChecks: false, cwd: process.cwd() };
+  const opts = { mode: 'uncommitted', baseRef: null, headRef: 'HEAD', targetPath: null, json: false, runRepoChecks: null, forceRepoChecks: false, mergeCommitInfo: null, cwd: process.cwd() };
   const positionals = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -1196,6 +1205,12 @@ function parseCliArgs(argv) {
       opts.mode = 'range';
       opts.baseRef = range.baseRef;
       opts.headRef = range.headRef;
+      if (range.isMergeCommit) {
+        opts.mergeCommitInfo = {
+          mergeCommit: range.mergeCommit,
+          parents: range.mergeParents,
+        };
+      }
     }
   } else if (positionals.length > 1) {
     throw new Error(`最多支持一个位置参数（提交 SHA 或路径），收到：${positionals.join(' ')}`);
@@ -1216,6 +1231,11 @@ function printHumanReport(report) {
   console.log(`[P0: ${report.summary.p0} | P1: ${report.summary.p1}]`);
   if (report.triggeredDomains.length > 0) console.log(`命中审查域: ${report.triggeredDomains.join(', ')}`);
   if (report.projectOverrides.length > 0) console.log(`本机专属规则: ${report.projectOverrides.join(', ')}`);
+  if (report.mergeCommitInfo) {
+    const [p1, p2] = report.mergeCommitInfo.parents;
+    const shortM = report.mergeCommitInfo.mergeCommit.slice(0, 7);
+    console.log(`ℹ️  合并提交提示：当前对比 parent1..parent2 (${p1.slice(0, 7)}..${p2.slice(0, 7)})；若为将主干合入功能分支，可用：flr-review --base ${p2.slice(0, 7)} --head ${shortM}`);
+  }
   if (report.mode === 'range' && report.repoChecksExecuted) console.log('ℹ️  提示：--with-repo-checks 校验的是当前工作区磁盘现状，而非历史提交快照。');
   if (report.l3Hits.length > 0) console.log(`⚠️  触达 L3 高危路径: ${report.l3Hits.slice(0, 6).join(', ')}`);
   if (report.findings.length === 0) {

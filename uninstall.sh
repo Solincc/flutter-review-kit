@@ -17,9 +17,15 @@ do
   fi
 done
 
-if [[ -f "$HOME/.claude/commands/flutter-review.md" ]]; then
-  rm "$HOME/.claude/commands/flutter-review.md"
-  echo "   removed command: $HOME/.claude/commands/flutter-review.md"
-fi
+for cmd_file in \
+  "$HOME/.claude/commands/flutter-review.md" \
+  "$HOME/.claude/commands/flr.md" \
+  "$HOME/.gemini/antigravity/global_workflows/flr.md"
+do
+  if [[ -f "$cmd_file" ]]; then
+    rm "$cmd_file"
+    echo "   removed command: $cmd_file"
+  fi
+done
 
 echo "✅ 已完成卸载清理。"

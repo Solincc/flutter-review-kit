@@ -40,14 +40,16 @@ cd $HOME\flutter-review-kit
 
 ### 第 2 步：随时开审（6 个极简场景，无需记复杂参数）
 
-- **方式 A（推荐）：在 AI 助手里跑完整两道检查**（新开干净对话效果最好）：
-  - **Claude Code**：输入 `/flutter-review`（可追加 `--base origin/main` 或路径）
-  - **Codex / Antigravity**：直接说一句大白话即可：
-    - 审当前没提交的代码：`执行 flutter-pre-commit-review`
-    - 审当前分支所有已提交但未 PR 的代码：`用 flutter-pre-commit-review 审一下相对 origin/main 的所有提交`
-    - 审某个已合并的 PR 或提交：`用 flutter-pre-commit-review 审一下 a1b2c3d`
-    - 审某个指定模块或文件：`用 flutter-pre-commit-review 审一下 lib/features/live`
-    - 审整个项目的全部代码：`用 flutter-pre-commit-review 审一下 lib`（全量体检建议先跑脚本定位模块再分块深审）
+- **方式 A（推荐）：在 AI 助手里跑完整两道检查**（新开干净对话效果最好，**无需手敲长名字，均支持补全**）：
+  - **Claude Code**：敲 `/fl` 回车选 **`/flr`**（或 `/flutter-review`），后面可直接跟参数（如 `/flr --base origin/main`、`/flr a1b2c3d`）
+  - **Codex**：敲 `$fl` 回车选 **`$flutter-pre-commit-review`**（Codex 原生 `$` Skill 补全），再补充范围即可
+  - **Antigravity**：敲 `/fl` 回车选 **`/flr`**（或直接说「做一下提交前审查」）
+  - 常用一句话示例：
+    - 审当前没提交的代码：`/flr`（或 `$flutter-pre-commit-review`）
+    - 审当前分支所有已提交但未 PR 的代码：`/flr --base origin/main`
+    - 审某个已合并的 PR 或提交：`/flr a1b2c3d`
+    - 审某个指定模块或文件：`/flr lib/features/live`
+    - 审整个项目的全部代码：`/flr lib`（全量体检建议先跑脚本定位模块再分块深审）
 - **方式 B：在终端 1 秒快速体检**（只跑第一道确定性脚本）：
   ```bash
   flr-review                    # 1. 提交前：扫描当前全部未提交改动（含新建文件）
