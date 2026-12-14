@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, collapseRepeatedFindings, detectBranchBaseRef, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, buildReviewBundles, checkMergeConflicts, collapseRepeatedFindings, detectBranchBaseRef, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -588,6 +588,93 @@ test('FLR-ARCH-04 excludes test/ lines, skips commit-size warnings in path mode,
   } finally {
     if (prevMax === undefined) delete process.env.FLR_MAX_DIFF_LINES;
     else process.env.FLR_MAX_DIFF_LINES = prevMax;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FLR-NAV-02 & FLR-INPUT-01 catch PopScope direct Navigator.pop bypass and blind formatter stripping', () => {
+  const popCode = `
+class RechargePage extends StatelessWidget {
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_submitting,
+      child: AppBar(onBack: () => Navigator.pop(context)),
+    );
+  }
+}
+`;
+  const popFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/recharge_page.dart',
+    fullText: popCode,
+    addedLines: makeAddedMap(popCode),
+  });
+  assert.equal(popFindings.filter((f) => f.ruleId === 'FLR-NAV-02').length, 1);
+
+  const formatterCode = `
+class AmountFormatter extends TextInputFormatter {
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final cleaned = newValue.text.replaceAll(RegExp(r'[\\s,]'), '');
+    return TextEditingValue(text: cleaned);
+  }
+}
+`;
+  const fmtFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/amount_formatter.dart',
+    fullText: formatterCode,
+    addedLines: makeAddedMap(formatterCode),
+  });
+  assert.equal(fmtFindings.filter((f) => f.ruleId === 'FLR-INPUT-01').length, 1);
+
+  const denyCode = `
+class PayInput extends StatelessWidget {
+  Widget build(BuildContext context) {
+    return TextField(inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'[,，\\s]'))]);
+  }
+}
+`;
+  const denyFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/pay_input.dart',
+    fullText: denyCode,
+    addedLines: makeAddedMap(denyCode),
+  });
+  assert.equal(denyFindings.filter((f) => f.ruleId === 'FLR-INPUT-01').length, 1);
+});
+
+test('FLR-MERGE-01 detects merge conflicts against base branch via git merge-tree and buildReviewBundles groups files', () => {
+  const dir = initTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(dir, 'app_zh.arb'), '{\n  "a": "1"\n}\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: add arb'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', '-b', 'feat/conflict'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'app_zh.arb'), '{\n  "a": "feat"\n}\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: edit arb'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'app_zh.arb'), '{\n  "a": "main"\n}\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'main: edit arb'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', 'feat/conflict'], { cwd: dir, stdio: 'ignore' });
+    const conflicts = checkMergeConflicts(dir, 'main', 'HEAD');
+    assert.deepEqual(conflicts, ['app_zh.arb']);
+
+    const report = runPreCommitGuard({ cwd: dir, runRepoChecks: false });
+    assert.ok(report.findings.some((f) => f.ruleId === 'FLR-MERGE-01' && f.severity === 'P0' && f.file === 'app_zh.arb'));
+    assert.ok(Array.isArray(report.reviewBundles) && report.reviewBundles.length >= 1);
+
+    const { reviewBundles, excludedFiles } = buildReviewBundles([
+      { filePath: 'lib/src/features/pay/page.dart', addedLines: new Map([[1, 'a']]) },
+      { filePath: 'lib/src/features/pay/controller.g.dart', addedLines: new Map([[1, 'b']]) },
+      { filePath: 'test/src/features/pay/page_test.dart', addedLines: new Map([[1, 'c']]) },
+    ]);
+    assert.equal(excludedFiles.length, 1);
+    assert.equal(reviewBundles.length, 1);
+    assert.equal(reviewBundles[0].id, 'feature:pay');
+    assert.equal(reviewBundles[0].files.length, 2);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

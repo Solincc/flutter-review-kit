@@ -873,6 +873,48 @@ export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarge
     findings.push(...collectAsyncBlockFindings({ filePath: normalized, fullText, lines, addedLines }));
     findings.push(...collectBuildAndLifecycleFindings({ filePath: normalized, lines, addedLines }));
 
+    // FLR-NAV-02 [P1]: Direct Navigator.pop() in a PopScope(canPop: ...) file bypasses PopScope guard
+    if (/\bPopScope\s*\([\s\S]{0,180}\bcanPop\s*:/.test(fullText)) {
+      const popScopeAdded = [...addedLines.values()].some((l) => /\bPopScope\b/.test(stripStringsAndComments(l)));
+      const scanPopLines = popScopeAdded
+        ? lines.map((l, idx) => [idx + 1, l])
+        : [...addedLines.entries()];
+      for (const [ln, raw] of scanPopLines) {
+        const t = stripStringsAndComments(raw);
+        if (/\bNavigator\s*\.\s*pop\s*\(\s*context\s*\)/.test(t) || /\bNavigator\s*\.\s*of\s*\(\s*context\s*\)\s*\.\s*pop\s*\(\s*\)/.test(t)) {
+          const ctxWindow = lines.slice(Math.max(0, ln - 4), ln).join('\n');
+          if (!/\bisCurrent\b/.test(ctxWindow)) {
+            findings.push({
+              severity: 'P1',
+              ruleId: 'FLR-NAV-02',
+              file: normalized,
+              line: ln,
+              message: '同文件存在 PopScope(canPop: ...)，但此处直接调用 Navigator.pop()，会绕过返回拦截（如提交/支付在途仍可从顶栏退出）。',
+              suggestion: '改为 Navigator.maybePop(context) 以统一经过 PopScope 拦截。',
+            });
+          }
+        }
+      }
+    }
+
+    // FLR-INPUT-01 [P1]: TextInputFormatter / FilteringTextInputFormatter.deny blindly stripping separators/whitespace/newlines
+    for (const [ln, raw] of addedLines.entries()) {
+      const clean = raw.replace(/\/\/.*$/, '');
+      const blindDeny = /\bFilteringTextInputFormatter\s*\.\s*deny\s*\(\s*(?:RegExp\s*\([^)]*(?:\\s|,|，|\\n|\\r)[^)]*\)|['"][,，\s\r\n]+['"])\s*\)/.test(clean);
+      const blindReplace = /\b(?:TextInputFormatter|formatEditUpdate)\b/.test(fullText) &&
+        /\.replaceAll\s*\(\s*(?:RegExp\s*\([^)]*(?:\\s|,|，|\\n|\\r)[^)]*\)|['"][,，\s\r\n]+['"])\s*,\s*['"]['"]\s*\)/.test(clean);
+      if (blindDeny || blindReplace) {
+        findings.push({
+          severity: 'P1',
+          ruleId: 'FLR-INPUT-01',
+          file: normalized,
+          line: ln,
+          message: '输入格式化器直接删除逗号/空格/换行符并拼接剩余字符（粘贴 "100,50"、"100 50" 或多行文本会被静默篡改为 "10050"）。',
+          suggestion: '在格式化前先校验整段输入合法性（含拒绝多行/非法空白/非标准千分位），非法输入直接返回 oldValue，切勿盲目删除分隔符拼接数字。',
+        });
+      }
+    }
+
     // FLR-PATCH-04 [P1]: Giant file (>800 lines) stacking new epoch/flag/mounted patches
     if (lines.length > 800 && addedLines.size >= 15) {
       let patchCount = 0;
@@ -1105,6 +1147,81 @@ function collectUntrackedEntries(repoRoot) {
   return entries;
 }
 
+export function buildReviewBundles(parsedFiles, maxBundleFiles = 8) {
+  const excludedFiles = [];
+  const groups = new Map();
+
+  const groupKeyFor = (p) => {
+    const n = p.replaceAll('\\', '/');
+    const feat = /(?:^|\/)features\/([^/]+)\//.exec(n);
+    if (feat) return `feature:${feat[1]}`;
+    const shared = /(?:^|\/)shared\/([^/]+)\//.exec(n);
+    if (shared) return `shared:${shared[1]}`;
+    const core = /(?:^|\/)core\/([^/]+)\//.exec(n);
+    if (core) return `core:${core[1]}`;
+    if (/(?:^|\/)l10n\/|\.arb$/i.test(n)) return 'l10n';
+    if (/^(?:android|ios|macos|windows|linux|web)\//.test(n)) return 'platform';
+    if (/^(?:openspec|docs)\/|\.md$/i.test(n)) return 'docs';
+    return 'root';
+  };
+
+  for (const entry of parsedFiles) {
+    const n = entry.filePath.replaceAll('\\', '/');
+    if (isGeneratedPath(n)) {
+      excludedFiles.push({ path: n, reason: 'generated' });
+      continue;
+    }
+    const isTest = n.startsWith('test/') || n.startsWith('integration_test/') || n.endsWith('_test.dart');
+    const key = groupKeyFor(n);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ path: n, addedLines: entry.addedLines.size, isTest });
+  }
+
+  const reviewBundles = [];
+  for (const [key, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    items.sort((a, b) => (Number(a.isTest) - Number(b.isTest)) || a.path.localeCompare(b.path));
+    if (items.length <= maxBundleFiles) {
+      reviewBundles.push({
+        id: key,
+        files: items,
+        totalAddedLines: items.reduce((sum, x) => sum + x.addedLines, 0),
+      });
+    } else {
+      for (let i = 0; i < items.length; i += maxBundleFiles) {
+        const chunk = items.slice(i, i + maxBundleFiles);
+        reviewBundles.push({
+          id: `${key}#${Math.floor(i / maxBundleFiles) + 1}`,
+          files: chunk,
+          totalAddedLines: chunk.reduce((sum, x) => sum + x.addedLines, 0),
+        });
+      }
+    }
+  }
+
+  return { reviewBundles, excludedFiles };
+}
+
+export function checkMergeConflicts(repoRoot, baseRef, headRef = 'HEAD') {
+  if (!baseRef || !headRef) return [];
+  try {
+    execFileSync('git', ['merge-tree', '--write-tree', baseRef, headRef], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return [];
+  } catch (error) {
+    if (error.status !== 1) return [];
+    const out = `${String(error.stdout || '')}\n${String(error.stderr || '')}`;
+    const conflicts = [];
+    for (const line of out.split(/\r?\n/)) {
+      const m = /CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.+)$/i.exec(line.trim());
+      if (m) conflicts.push(m[1].trim());
+    }
+    return [...new Set(conflicts)];
+  }
+}
+
 export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRef = null, headRef = 'HEAD', targetPath = null, runRepoChecks = true, forceRepoChecks = false, mergeCommitInfo = null } = {}) {
   const repoRoot = tryGit(['rev-parse', '--show-toplevel'], cwd);
   if (!repoRoot) throw new Error(`当前目录不是 Git 仓库：${cwd}`);
@@ -1240,6 +1357,23 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
   const shouldRunRepoChecks = forceRepoChecks ? changedPaths.length > 0 : (runRepoChecks && hasRepoCheckEligibleChanges);
   if (shouldRunRepoChecks) findings.push(...runOptionalRepoChecks(repoRoot));
 
+  const mergeConflicts = effectiveMode === 'branch' && effectiveBaseRef && hasHead
+    ? checkMergeConflicts(repoRoot, effectiveBaseRef, 'HEAD')
+    : effectiveMode === 'range' && effectiveBaseRef && headRef && !mergeCommitInfo
+      ? checkMergeConflicts(repoRoot, effectiveBaseRef, headRef)
+      : [];
+  if (mergeConflicts.length > 0) {
+    findings.push({
+      severity: 'P0',
+      ruleId: 'FLR-MERGE-01',
+      file: mergeConflicts[0],
+      line: 1,
+      message: `与基线 ${effectiveBaseRef} 存在 ${mergeConflicts.length} 个合并冲突文件：${mergeConflicts.slice(0, 5).join(', ')}`,
+      suggestion: `请先合入或 rebase 基线分支 ${effectiveBaseRef} 并解决冲突（含重新生成本地化/代码生成文件）后再提交 PR。`,
+    });
+  }
+
+  const { reviewBundles, excludedFiles } = buildReviewBundles(parsedFiles);
   const riskTier = l3Hits.length > 0 ? 'L3' : hasLogicChanges ? 'L2' : 'L1';
   const { localDocs, relatedSpecs, projectOverrides } = discoverLocalContext(repoRoot, changedPaths);
 
@@ -1257,6 +1391,8 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     relatedSpecs,
     projectOverrides,
     repoChecksExecuted: shouldRunRepoChecks,
+    reviewBundles,
+    excludedFiles,
     ...(mergeCommitInfo ? { mergeCommitInfo } : {}),
     summary: {
       p0: findings.filter((f) => f.severity === 'P0').length,

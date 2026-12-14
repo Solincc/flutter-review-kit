@@ -8,12 +8,14 @@
 
 ---
 
-## 为什么用它？
+## 为什么用它？（融合四大一线架构的 4 阶段混合审查）
 
-1. **第一道：1 秒脚本自动扫（不花钱、不看走眼）**  
-   本地脚本秒级拦截 **19 类**可机械判定的硬伤（明文存凭证、沙箱忘关、`await` 后漏 `mounted`、空 `catch` 吞错、跨平台原生风险、内存泄漏等），同文件同类问题自动折叠，不刷屏。
-2. **第二道：AI 深度查逻辑（只看真正危险的地方）**  
-   脚本扫完后，AI 只盯着脚本查不出来的并发竞态、Riverpod 3.x 生命周期、音视频资源释放、支付状态机、假修复与假测试。**没大问题直接放行，绝不硬凑挑刺。**
+参考 **Alibaba `open-code-review`（确定性分包 + 100% 文件覆盖）**、**OpenAI Codex（`rubric.md` 作者必修判定与触发场景实证）**、**Anthropic `code-review`（独立核验 + ≥80% 置信度过滤）** 与 **CodeRabbit v2（`Investigate` 跨文件调用链调查 + `Reconcile` 全局去重）**，构建 4 阶段混合流水线：
+
+1. **第一道：1 秒脚本自动扫 + 智能分包（确定性工程，不花钱、不漏文件）**  
+   本地脚本秒级拦截 **22 类**可机械判定的硬伤（含目标分支 `git merge-tree` 冲突预检、`PopScope` 返回绕过、金额格式化器盲删分隔符、明文存凭证、沙箱忘关、`await` 后漏生命周期守卫、空 `catch` 吞错、跨平台原生风险、内存泄漏等），并按模块生成 `reviewBundles` 清单，杜绝大 PR 漏审。
+2. **第二道：AI 分包对抗式推演 + 独立核验（只报可复现真问题）**  
+   AI 按 `reviewBundles` 逐包审满 **100% 覆盖率**，按需加载 `references/adversarial_probes.md` 主动做对抗场景推演（兄弟路径一致性、支付/写操作超时幂等、Widget 树切换卸载播放器、A→B→A 撤回与换号残影、Android 音频焦点与 320px/200% 字号），所有候选结论须经全文与全 PR 复核（置信度 ≥ 80%）后才输出。**没真问题直接放行，绝不凑 P2 废话。**
 
 ---
 
@@ -92,23 +94,26 @@ cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚�
 
 ---
 
-## 完整能力清单（5 大类 19 项自动规则 + 8 类 AI 深审）
+## 完整能力清单（22 项自动规则 + 4 阶段对抗式 AI 深审）
 
-所有发现只分两级：**`[P0]`（必须修，会出事故）** 和 **`[P1]`（重要隐患）**。自动跳过 `*.g.dart`、`*.freezed.dart`、`*.gen.dart` 和 `third_party/**`。
+所有发现只分两级：**🔴 `[P0]`（阻塞必须修复）** 和 **🟡 `[P1]`（明确行为缺陷与高危隐患，建议修复）**，严禁夹带 P2 风格挑刺。自动跳过 `*.g.dart`、`*.freezed.dart`、`*.gen.dart` 和 `third_party/**`。
 
-### 一、脚本 1 秒自动拦截（5 大类 19 条）
+### 一、脚本 1 秒自动拦截（6 大类 22 条）
 
 | 类别 | ID | 级别 | 拦截内容（通俗解释） |
 | :--- | :--- | :---: | :--- |
-| **安全与门禁** | `FLR-SEC-01` | **P0** | 把 Token、密码、密钥存进明文 `SharedPreferences`（应走 `FlutterSecureStorage`） |
+| **安全与合并门禁** | `FLR-SEC-01` | **P0** | 把 Token、密码、密钥存进明文 `SharedPreferences`（应走 `FlutterSecureStorage`） |
 | | `FLR-SEC-02` | **P0** | 支付/三方 `sandbox = true` 硬编码且缺少 `kDebugMode` 守卫 |
 | | `FLR-SEC-03` | **P0** | 生产代码里遗留默认开启的 `useMock = true` 或 `Mock*`/`Fake*` 实现 |
 | | `FLR-SEC-04` | **P0** | 误提交 `.env.dev`/`.env.prod`、`.bak` 临时文件，或偷偷扩大质量白名单 |
-| **异步与周期** | `FLR-ASYNC-01` | **P0** | 在 `Widget.build()` 顶层直接调接口或 `ref.invalidate`/`refresh`（死循环风险） |
+| | `FLR-MERGE-01` | **P0** | 只读执行 `git merge-tree` 预检相对基线分支的合并冲突（如 `.arb` / 生成文件冲突） |
+| **异步与路由** | `FLR-ASYNC-01` | **P0** | 在 `Widget.build()` 顶层直接调接口或 `ref.invalidate`/`refresh`（死循环风险） |
 | | `FLR-ASYNC-02` | **P0** | 在 `initState`/`dispose` 或按钮回调里误用 `ref.watch()` |
 | | `FLR-ASYNC-03` | **P1** | `async` 方法 `await` 后直接访问 `ref`/`state`/`Navigator`（引导先查生命周期根因） |
 | | `FLR-ASYNC-04` | **P1** | `async` 方法 `await` 后直接跳路由且无防重状态（弱网连点重复入栈） |
 | | `FLR-ASYNC-05` | **P1** | 单个初始化方法内一口气并发/连续发起 `≥ 5` 个接口（请求风暴预警） |
+| | `FLR-NAV-02` | **P1** | 同文件存在 `PopScope(canPop: ...)` 却直接调用 `Navigator.pop()` 绕过返回拦截 |
+| | `FLR-INPUT-01` | **P1** | `TextInputFormatter` / `FilteringTextInputFormatter.deny` 盲删逗号/空格/换行符导致粘贴金额被篡改拼接 |
 | **架构与测试** | `FLR-ARCH-01` | **P0** | 联动执行本机项目外挂门禁脚本 `~/.config/flr-projects/<主仓目录名>/extra_checks.sh`（非零退出即阻断） |
 | | `FLR-ARCH-02` | **P1** | Presentation / Domain 层直接透传 `Map<String, dynamic>` / `Object?` |
 | | `FLR-ARCH-03` | **P1** | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double` 强转（线上易崩溃） |
@@ -120,16 +125,14 @@ cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚�
 | | `FLR-PATCH-03` | **P1** | `Future.delayed` 延时补丁、空 `setState(() {})`、`print()`、`findChildIndexCallback`、无理由 `ignore` |
 | | `FLR-PATCH-04` | **P1** | 在超 `800` 行的巨型状态文件里继续叠加 `epoch`/`flag`/`mounted` 补丁 |
 
-### 二、AI 深度审查（8 类高危语义）
+### 二、AI 4 阶段对抗式深审（`SKILL.md` + 按需 `references/adversarial_probes.md`）
 
-1. **请求时机与连点竞态**：未等登录态/前置条件就绪或隐藏 Tab 提前发请求；`unawaited(...)` 异步失控；先发慢请求覆盖新数据；失败回滚伤及新元数据。
-2. **Riverpod 3.x 隐蔽坑**：`autoDispose` 异步提交丢失回包；非幂等接口撞上默认 10 次重试；离屏暂停导致后台状态停更；断网清空整页。
-3. **音视频与直播资源打架**：退场误停新页面已接管的播放器/小窗；后台预加载切页后拉起声音；PlatformView/相机/特效未成对释放。
-4. **支付、登录与安全底线**：本地伪造成功或推算余额；外部支付无回调回前台卡死；Token 刷新并发雪崩或死循环。
-5. **过度防御、空值与数据库**：`?? 0`/`?? ''` 掩盖后端空值；`dynamic` 逃逸；改表结构漏升级 `schemaVersion` 与迁移脚本。
-6. **界面交互与无障碍**：未中和默认波纹/双下划线；弹窗打开时读屏穿透；写死文字高度导致大字号溢出。
-7. **跨平台差异（Android / iOS / Web / Desktop）**：权限与隐私描述是否双端对齐、Android 返回键 vs iOS 右滑返回一致收口、刘海屏/手势导航条与软键盘遮挡、原生插件在不支持平台的降级策略。
-8. **拒绝假修复 & 假测试**：禁止用机械防御掩盖上游根因；删掉修复条件后测试必须能挂；异步竞态须测乱序完成。
+1. **兄弟路径一致性与调用方影响**：修了一条入口（如空态重试/单频道/单回调）后，反向核查所有同级入口与被删改接口的调用方。
+2. **支付、金额与写操作幂等**：提交超时服务端已受理防重、待确认单跨页/重启持久化、原生未知/漏回包查单、金额格式化器粘贴边界与整数溢出。
+3. **路由周期、`PopScope` 与嵌套 Navigator**：自定义顶栏/共享 PageShell 绕过 `PopScope`、退场动画期间 `mounted == true` 误弹父页、`isCurrent` vs `isActive`、嵌套 `RouteObserver` 监听错层。
+4. **状态撤回、缓存键与广播放大**：A→B→A 切源撤回竞态、换号/登出草稿与权限数据源清理、刷新空字段删旧缓存、`items=[] && hasMore=true`、可见性埋点、全局监听列表 N+1 放大。
+5. **媒体、表面池与 OS 音频焦点**：无接收方退出停流与释放租约、门禁拒绝撤销交接、释放前二次校验租约、`stop()` 超时保护、Android 临时/永久失焦状态机与优先级抢占。
+6. **Widget 树稳定性、手势与极端布局**：条件切换外层组件类型卸载原生播放器/卡死共享控制器、`FittedBox` 缩窄与手势冲突、后台回前台绕过弹窗锁、Android 16 大屏方向与系统栏、`320×568` + `200%` 字号裁切与读屏语义。
 
 ---
 
@@ -147,11 +150,15 @@ cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚�
 flutter-review-kit/
 ├── install.sh / install.ps1 / uninstall.sh    # 一键安装、Windows 支持、随时卸载
 ├── pack.sh                                    # 离线环境一键打包（< 20 KB）
-└── skills/flutter-pre-commit-review/
-    ├── SKILL.md                               # 给 AI 看的极简审查说明书（仅 49 行）
-    └── scripts/
-        ├── pre_commit_guard.mjs               # 第一道：1 秒确定性扫描脚本（零依赖）
-        └── pre_commit_guard.test.mjs          # 脚本自带的单元测试（node --test）
+└── skills/
+    ├── flr/SKILL.md                           # 3 字母短别名 Skill（/flr、$flr）
+    └── flutter-pre-commit-review/
+        ├── SKILL.md                           # 4 阶段混合审查总控说明书（~55 行）
+        ├── references/
+        │   └── adversarial_probes.md          # 按需加载的 6 大类对抗式推演手册
+        └── scripts/
+            ├── pre_commit_guard.mjs           # 第一道：确定性扫描 + 智能分包 + 冲突预检
+            └── pre_commit_guard.test.mjs      # 脚本自带的单元测试（node --test）
 ```
 
 ---
@@ -163,8 +170,10 @@ flutter-review-kit/
 - **Lauren Tan (`@poteto`)** — [X 原帖：Unstructured text is a liability](https://x.com/poteto/status/2128593148456898836) & [审计与剪枝实操 Prompt](https://x.com/poteto/status/2128595523787431957) & [AI Engineer 演讲：All Code Is Slop (Except Mine)](https://ai.engineer/code/2026/talks/lauren-tan)
 - **Paul Kuo（郭曜郎）** — [3,000 PRs a Month, But First: Lauren Tan on Turning Agent Mistakes into Checks](https://paulkuo.tw/en/articles/agent-mistakes-into-checks/)（信任倒金字塔与防补丁实践）
 - **隅田敦（Nowcast CTO）** — [コーディングエージェントのハーネスは自作せよ（このように）](https://zenn.dev/finatext/articles/5f8e8dc8a4bc41)（极简通用 Harness 与剥离业务仓库原则）
-- **Anthropic Engineering** — [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)（提交前持续验证、Fresh Context 与收敛机制）
-- **OpenAI Codex** — [Codex Code Review Guide](https://developers.openai.com/codex/guides/code-review)（P0/P1 严重度口径、Strict Diff Scope 与 No Findings 原则）
+- **Alibaba OpenCodeReview** — [alibaba/open-code-review](https://github.com/alibaba/open-code-review)（确定性工程 × Agent 混合架构、智能文件分包、强制 100% 覆盖率统计与 AACR-Bench 评测理念）
+- **Anthropic Claude Code** — [anthropics/claude-plugins-official `code-review`](https://github.com/anthropics/claude-plugins-official/blob/main/plugins/code-review/commands/code-review.md) & [How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)（独立核验阶段、≥80% 置信度过滤与 Fresh Context）
+- **OpenAI Codex** — [openai/codex `review/rubric.md`](https://github.com/openai/codex/blob/main/codex-rs/prompts/templates/review/rubric.md) & [Codex Code Review Guide](https://developers.openai.com/codex/guides/code-review)（作者必修判定准则、显式触发场景实证与 Strict Diff Scope）
+- **CodeRabbit v2 Harness** — [CodeRabbit v2 Review Architecture](https://www.coderabbit.ai/)（`Investigate` 跨文件调用链探索与 `Reconcile` 全 PR 对账去噪）
 - **Google Gemini Code Assist** — [Customize Gemini Code Assist with a style guide](https://developers.google.com/gemini-code-assist/docs/review-github-code)（高阈值过滤与忽略生成产物）
 - **Google Engineering Practices** — [What to look for in a code review](https://github.com/google/eng-practices/blob/master/review/reviewer/looking-for.md)
 - **Riverpod Official Docs** — [What's new in Riverpod 3.0](https://riverpod.dev/docs/whats_new) & [Migrating from 2.0 to 3.0](https://riverpod.dev/docs/3.0_migration)

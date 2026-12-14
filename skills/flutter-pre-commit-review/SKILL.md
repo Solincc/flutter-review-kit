@@ -1,47 +1,52 @@
 ---
 name: flutter-pre-commit-review
-description: Run a high-signal pre-commit code review (P0/P1 only) for Flutter/Dart repositories before running git commit. Executes deterministic checks first, then audits only irreducible semantic risks in the current branch (since base branch + uncommitted) or an explicit scope. Use when the user asks to review changes before committing, run pre-commit review, check blocking issues, or says 提交前审查、做一下提交前审查、代码审查、审一下当前分支/改动/提交.
+description: Run a high-signal hybrid pre-commit & pre-PR code review for Flutter/Dart repositories. Combines Alibaba-style deterministic bundling & 100% file coverage, OpenAI Codex author-would-fix bug criteria, Anthropic independent verification (>=80% confidence), and CodeRabbit v2 caller/sibling-path investigation. Use when the user asks to review changes before committing or opening a PR, runs /flr or $flr, or says 提交前审查、做一下提交前审查、代码审查、审一下当前分支/改动/提交.
 metadata:
-  version: "3.0.0"
+  version: "4.0.0"
 ---
 
-# Flutter Pre-Commit Review (P0 / P1 Only)
+# Flutter Hybrid Pre-Commit & Pre-PR Review (v4)
 
-> **5 Disciplines**:
-> 1. **Code over prose**: Never re-check rules `pre_commit_guard.mjs` already covers.
-> 2. **Strict diff scope**: By default, audit all changes since the current branch's auto-detected base branch (committed-but-not-PR'd + uncommitted + untracked; falls back to uncommitted-only on base branches), or the explicit `--uncommitted` / `--staged` / `--base` / `<commit>` / `<path>` scope; read callers only to verify findings; ignore pre-existing debt.
-> 3. **Fresh context**: Prefer running in a clean session (ideally a different model than the author).
-> 4. **Verify first**: Confirm every suspected defect against full file contents before reporting.
-> 5. **Root-cause over band-aid**: NEVER silence a finding with `if (x == null) return;`, `if (!mounted) return;`, `try/catch`, `?? default`, `Future.delayed`, or `Log.d`. Fix the upstream lifecycle, trigger timing, or state machine.
+> **Core Principles (Synthesized from OpenAI Codex, Anthropic Claude, Alibaba OpenCodeReview & CodeRabbit v2)**:
+> 1. **Deterministic first, LLM second**: Never re-check mechanical rules `pre_commit_guard.mjs` already covers.
+> 2. **100% file coverage**: Every file in `reviewBundles` must end as `reviewed` or `skipped` (with reason). Never silently skim a large PR or stop after the first bug.
+> 3. **Adversarial investigation outside the diff**: Do not just read `+` lines passively. Trace callers, sibling paths, lifecycle ancestors, and cache readers/writers to prove concrete failure scenarios.
+> 4. **Verify before reporting (≥ 80% confidence)**: Re-verify every candidate finding against full file contents and the whole PR diff. Drop unverified speculation and pure style nitpicks—but **never** suppress a concrete, reproducible behavioral bug.
+> 5. **Root-cause over band-aid**: Never recommend masking bugs with `if (!mounted) return`, empty `try/catch`, `?? 0`, or `Future.delayed`; fix the upstream lifecycle, state machine, or contract.
 
-## Step 1: Run Deterministic Guard
+## Stage 1: Deterministic Guard & Smart File Bundling
 
 ```bash
 node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json
 ```
-Pass no extra flags by default to automatically audit everything since the current branch's base branch (e.g. `dev/2.0.0` / `origin/main`: all branch commits + uncommitted + untracked; falls back to uncommitted-only on base branches). Pass `--uncommitted` for working-tree only, `--staged` for staged-only, a `<commit-sha>` / `<path>` for a specific commit/PR/module, or `--base <ref>` to override the base branch. Include returned `findings` verbatim; stop immediately if `changedFileCount === 0`. Load `projectOverrides` first (if non-empty) instead of reading huge root docs, and load `relatedSpecs` only when `riskTier != L1`.
 
-## Step 2: Semantic Audit (Only Irreducible Judgment Calls in `triggeredDomains`)
+- Default (no flags): automatically detects the current branch's base branch (e.g. `dev/2.0.0` / `origin/main`) and audits all branch commits + uncommitted + untracked changes (falls back to uncommitted-only when on a base branch).
+- Pass `--uncommitted`, `--staged`, `--base <ref>`, `<commit-sha>`, or `<path>` when explicitly requested.
+- Stop immediately if `changedFileCount === 0`.
+- Include all returned deterministic `findings` (`FLR-*`) verbatim.
+- Load `projectOverrides` (`extra_rules.md`) first if non-empty; load `relatedSpecs` when `riskTier != L1`.
 
-1. **`ASYNC`**: API fired before auth/prereqs are ready, from a hidden Tab, or re-triggered in a self-loop; `unawaited(...)` hiding async errors/races; missing epoch check on refresh/filter/load-more (including late `catch`/`finally`); optimistic rollback clobbering newer metadata; cross-account in-flight leaks.
-2. **`RIV`**: `autoDispose` async write via `ref.read(notifier)` lacking `ref.keepAlive()`; non-idempotent provider hitting Riverpod 3.x 10x auto-retry; off-screen auto-pause breaking background sync; transient network error wiping loaded UI.
-3. **`MEDIA`**: Exit/cleanup stopping a player, surface, or mini-window claimed by a newer lease; post-exit preload/audio-focus race; asymmetric release of PlatformView, camera, effects, WebRTC, or wakelock.
-4. **`PAY_AUTH`**: Client faking payment success or balance before server verification; external payment returning with no SDK callback leaving lock stuck; token-refresh concurrency/logout loop or missing replay guard.
-5. **`DATA`**: Missing/nullable business values (money/counts) coerced with `?? 0` / `?? ''`; `dynamic` escaping; DB schema modified without `schemaVersion` bump + migration.
-6. **`UI`**: Unneutralized default ripple/underline/divider; cross-role token misuse; modal failing to isolate background screen-reader focus; fixed text height clipping scaled fonts.
-7. **`PLATFORM` (Android / iOS / Web / Desktop)**:
-   - Dual-platform parity: new permissions in `AndroidManifest.xml` matched with `Info.plist` usage descriptions and denied-permission settings loop; Android `PopScope`/back-key vs iOS swipe-back consistency; iOS `AudioSession`/PiP vs Android background/selector resume.
-   - SafeArea / keyboard avoidance (`resizeToAvoidBottomInset`) on notched screens and gesture navigation bars; Web/Desktop graceful fallback for native-only plugins.
-8. **`TEST`**:
-   - **Anti-gaming**: Did the diff patch a symptom (`addPostFrameCallback`, `Future.delayed`, defensive `if`/`catch`) instead of fixing the root cause?
-   - **Mutation check**: Would the added test fail if the fix condition were deleted? Do async fixes test out-of-order completion (`Completer`/`fake_async`)?
-   - **Absence blindness**: What MUST have changed alongside this diff (error/empty state, caller, spec, migration) but is missing?
+## Stage 2: Bundle-by-Bundle Adversarial Investigation & Review
 
-## Step 3: Output Format
+Build a checklist from every entry in `reviewBundles` (already grouped by feature/module/layer). For each bundle:
+1. Inspect the diff (`git --no-pager diff` / full file for untracked files) and enough surrounding code to understand intent.
+2. Read `references/adversarial_probes.md` for the domains present in `triggeredDomains` and **actively try to break** the implementation with concrete hostile sequences (sibling-path parity, write/payment timeouts & idempotency, malformed paste inputs, `PopScope`/exit-animation races, widget tree swaps unmounting native views, A→B→A cancel races, account-switch/session cache leaks, audio focus/surface handoff, `resumed` bypassing dialogs, 320px + 200% font scale).
+3. Trace affected callers and deleted/changed interfaces outside the diff to verify before/after behavior.
+4. Mark every file in the bundle `reviewed` (or `skipped` with reason). Do NOT stop at the first defect.
 
-- First line: `[P0: N | P1: M]` (Risk: `L1/L2/L3`) + brief verdict (`阻塞必须修复: N | 建议修复: M`).
-- If `N == 0 && M == 0`: output `No P0/P1 findings — ready to git commit.` (strictly NO P2/style nitpicks).
-- Otherwise split into two concise sections (omit empty section):
-  - `### 🔴 阻塞必须修复（P0）` — must fix before `git commit`.
-  - `### 🟡 建议修复（P1）` — high-risk defects recommended to fix/confirm before PR (never P2 nitpicks).
-- Under each section, list per bug class: `[RuleID] file:line` + **Failure path** + **Root-cause minimal fix**. Label untouched debt `[Pre-existing]`.
+## Stage 3: Independent Verification & Reconciliation Gate
+
+Before outputting ANY candidate finding, cross-examine it against the full codebase and whole diff:
+- **Reproducible trigger**: Can you state the exact user sequence, input, timing, or environment that triggers it?
+- **Whole-PR reconciliation**: Is it already prevented elsewhere in the PR, or intentional per spec/caller?
+- **Introduced by this change**: Ignore untouched pre-existing debt (unless worsened by this change, or label `[Pre-existing]`).
+- **Confidence ≥ 80%**: Drop speculative "might happen" claims and trivial linter/style nitpicks.
+
+## Stage 4: Output Format
+
+- **First line**: `[P0: N | P1: M] | Risk: L1/L2/L3 | 覆盖率: X/Y 文件` (list any skipped files + reasons if `X < Y`).
+- **If `N == 0 && M == 0`** (after auditing 100% of `reviewBundles`): output `✅ 无阻塞与建议修复项 — ready to git commit.`
+- **Otherwise split into two concise sections** (omit empty section; strictly NO P2 style/naming nitpicks):
+  - `### 🔴 阻塞必须修复（P0）` — Crash, data/money loss, security leak, merge conflict, broken build, or universal broken flow.
+  - `### 🟡 建议修复（P1 — 明确行为缺陷与高危隐患）` — Any concrete, reproducible defect the author would fix if shown (race conditions, duplicate submit/timeout retry, input tampering, `PopScope`/route races, player/controller unmounts, audio/resource leaks, sibling-path misses, cross-account/cache leaks, extreme-scale layout clipping).
+- Under each section, group by defect class with: `[RuleID/Domain] file:line` + **触发场景（Scenario/Input）** + **故障路径（Impact）** + **根因最小修法（Fix）**.
