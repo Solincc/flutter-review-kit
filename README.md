@@ -63,15 +63,25 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 ~/flutter-review-kit/uninstall.sh    # 随时一键卸载
 ```
 
-<details>
-<summary>进阶：为私有项目配置本地专属外挂规则（不入库、零污染）</summary>
+---
 
-如果你想在不修改公司/私有项目仓库、也不污染本开源套件的前提下，给某个特定项目补充专属红线或联动项目自带脚本，只需在本机新建：
+## ⭐ 进阶：为私有项目挂载本机专属规则与脚本（零入库、强烈推荐）
 
-- `~/.config/flr-projects/<项目目录名>/extra_rules.md`：写 ≤ 30 行的本项目核心红线，AI 审查时会自动优先加载它；
-- `~/.config/flr-projects/<项目目录名>/extra_checks.sh`：可执行脚本，跑 `flr-review` 时会自动联动执行并在失败时阻断。
+不想修改公司/私有仓库（也不污染本开源工具），又想让 AI 记住你们项目的专属红线、并联动仓库自带脚本时，直接在本机新建以下两个文件（**不入 Git、不进 PR**）：
 
-</details>
+> **配置目录**：`~/.config/flr-projects/<主仓目录名>/`（支持用环境变量 `FLR_PROJECTS_DIR` 自定义根目录；**linked worktree 会自动解析主仓名**，无需为每个 worktree 重复配置）。
+
+1. **`extra_rules.md`（AI 专属红线，建议 ≤ 30 行）**  
+   每次跑 `flutter-pre-commit-review` 时自动优先加载，写你们项目的特有禁令（如 401 状态机、支付开关、UIKit 组件规范等）。
+2. **`extra_checks.sh`（本机联动脚本）**  
+   在未提交/暂存模式有逻辑改动时自动由 `bash` 执行（非零退出即报 `P0 / FLR-ARCH-01`）；排查单个文件或历史提交时可显式加 `--with-repo-checks` 联动触发：
+   ```bash
+   #!/usr/bin/env bash
+   set -euo pipefail
+   cd "$(git rev-parse --show-toplevel)"
+   # 示例：联动项目自带的快速门禁脚本
+   dart scripts/check_harness_quality.dart --fast
+   ```
 
 ---
 
