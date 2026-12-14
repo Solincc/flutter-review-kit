@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for link in \
+for item in \
   "$HOME/.agents/skills/flutter-pre-commit-review" \
   "$HOME/.codex/skills/flutter-pre-commit-review" \
   "$HOME/.claude/skills/flutter-pre-commit-review" \
@@ -14,9 +14,9 @@ for link in \
   "$HOME/.local/bin/flr-review" \
   "$HOME/.config/flutter-review-kit-hooks"
 do
-  if [[ -L "$link" ]]; then
-    rm "$link"
-    echo "   removed symlink: $link"
+  if [[ -L "$item" || -d "$item" ]]; then
+    rm -rf "$item"
+    echo "   removed: $item"
   fi
 done
 

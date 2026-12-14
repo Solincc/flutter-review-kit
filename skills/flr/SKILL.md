@@ -1,8 +1,6 @@
 ---
 name: flr
-description: >-
-  Short alias (/flr or $flr) for flutter-pre-commit-review. Use when the user types /flr, $flr,
-  or asks for 提交前审查、代码审查、审一下当前分支/提交/模块 (Flutter/Dart P0/P1 pre-commit review).
+description: Short alias (/flr or $flr) for flutter-pre-commit-review. Use when the user types /flr, $flr, or asks for 提交前审查、代码审查、审一下当前分支/提交/模块 (Flutter/Dart P0/P1 pre-commit review).
 ---
 
 Load and strictly follow `$HOME/.agents/skills/flutter-pre-commit-review/SKILL.md`.

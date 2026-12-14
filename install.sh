@@ -25,6 +25,20 @@ echo "   git:  $(git --version)"
 
 chmod +x "$SKILL_SRC/scripts/pre_commit_guard.mjs"
 
+install_dir() {
+  local src="$1"
+  local dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [[ -L "$dst" || -d "$dst" ]]; then
+    rm -rf "$dst"
+  elif [[ -e "$dst" ]]; then
+    echo "⚠️  跳过非目录既有路径（请手动确认）: $dst" >&2
+    return 0
+  fi
+  cp -R "$src" "$dst"
+  echo "   installed: $dst"
+}
+
 link_path() {
   local src="$1"
   local dst="$2"
@@ -45,20 +59,21 @@ for old_link in \
   "$HOME/.codex/skills/$OLD_SKILL_NAME" \
   "$HOME/.claude/skills/$OLD_SKILL_NAME"
 do
-  if [[ -L "$old_link" ]]; then
-    rm "$old_link"
-    echo "   cleaned old symlink: $old_link"
+  if [[ -L "$old_link" || -d "$old_link" ]]; then
+    rm -rf "$old_link"
+    echo "   cleaned old skill: $old_link"
   fi
 done
 
-echo "==> 安装跨 Agent 单一真源 Skill 软链接（Antigravity / Codex / Claude Code）"
-link_path "$SKILL_SRC" "$HOME/.agents/skills/$SKILL_NAME"
-link_path "$HOME/.agents/skills/$SKILL_NAME" "$HOME/.codex/skills/$SKILL_NAME"
+echo "==> 安装跨 Agent Skill（Antigravity / Codex 使用真实目录避免软链扫描兼容问题，Claude Code 软链共享）"
+install_dir "$SKILL_SRC" "$HOME/.agents/skills/$SKILL_NAME"
+chmod +x "$HOME/.agents/skills/$SKILL_NAME/scripts/pre_commit_guard.mjs"
+install_dir "$HOME/.agents/skills/$SKILL_NAME" "$HOME/.codex/skills/$SKILL_NAME"
 link_path "$HOME/.agents/skills/$SKILL_NAME" "$HOME/.claude/skills/$SKILL_NAME"
 
 if [[ -d "$ALIAS_SKILL_SRC" ]]; then
-  link_path "$ALIAS_SKILL_SRC" "$HOME/.agents/skills/$ALIAS_SKILL_NAME"
-  link_path "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.codex/skills/$ALIAS_SKILL_NAME"
+  install_dir "$ALIAS_SKILL_SRC" "$HOME/.agents/skills/$ALIAS_SKILL_NAME"
+  install_dir "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.codex/skills/$ALIAS_SKILL_NAME"
   link_path "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.claude/skills/$ALIAS_SKILL_NAME"
 fi
 

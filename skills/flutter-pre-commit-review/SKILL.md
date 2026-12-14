@@ -1,11 +1,6 @@
 ---
 name: flutter-pre-commit-review
-description: >-
-  Run a high-signal pre-commit code review (P0/P1 only) for Flutter/Dart repositories before
-  running git commit. Executes deterministic checks first, then audits only irreducible semantic
-  risks in the current branch (since base branch + uncommitted) or an explicit scope. Use when
-  the user asks to review changes before committing, run pre-commit review, check blocking issues,
-  or says 提交前审查、做一下提交前审查、代码审查、审一下当前分支/改动/提交.
+description: Run a high-signal pre-commit code review (P0/P1 only) for Flutter/Dart repositories before running git commit. Executes deterministic checks first, then audits only irreducible semantic risks in the current branch (since base branch + uncommitted) or an explicit scope. Use when the user asks to review changes before committing, run pre-commit review, check blocking issues, or says 提交前审查、做一下提交前审查、代码审查、审一下当前分支/改动/提交.
 metadata:
   version: "3.0.0"
 ---

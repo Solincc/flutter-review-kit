@@ -29,16 +29,31 @@ function Link-Directory([string]$Src, [string]$Dst) {
   Write-Host "   linked: $Dst -> $Src"
 }
 
-Write-Host "==> 安装跨 Agent 单一真源 Skill（Antigravity / Codex / Claude Code）"
+function Install-Directory([string]$Src, [string]$Dst) {
+  $Parent = Split-Path -Parent $Dst
+  if (-not (Test-Path $Parent)) { New-Item -ItemType Directory -Path $Parent -Force | Out-Null }
+  if (Test-Path $Dst) {
+    $Item = Get-Item $Dst -Force
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      cmd /c rmdir "$Dst" | Out-Null
+    } else {
+      Remove-Item -Path $Dst -Recurse -Force
+    }
+  }
+  Copy-Item -Path $Src -Destination $Dst -Recurse -Force
+  Write-Host "   installed: $Dst"
+}
+
+Write-Host "==> 安装跨 Agent Skill（真实目录安装，兼容 Codex 桌面端 / Antigravity / Claude Code）"
 $CanonicalDst = Join-Path $HOME ".agents\skills\$SkillName"
-Link-Directory $SkillSrc $CanonicalDst
-Link-Directory $CanonicalDst (Join-Path $HOME ".codex\skills\$SkillName")
+Install-Directory $SkillSrc $CanonicalDst
+Install-Directory $CanonicalDst (Join-Path $HOME ".codex\skills\$SkillName")
 Link-Directory $CanonicalDst (Join-Path $HOME ".claude\skills\$SkillName")
 
 if (Test-Path $AliasSkillSrc) {
   $AliasCanonicalDst = Join-Path $HOME ".agents\skills\$AliasSkillName"
-  Link-Directory $AliasSkillSrc $AliasCanonicalDst
-  Link-Directory $AliasCanonicalDst (Join-Path $HOME ".codex\skills\$AliasSkillName")
+  Install-Directory $AliasSkillSrc $AliasCanonicalDst
+  Install-Directory $AliasCanonicalDst (Join-Path $HOME ".codex\skills\$AliasSkillName")
   Link-Directory $AliasCanonicalDst (Join-Path $HOME ".claude\skills\$AliasSkillName")
 }
 
