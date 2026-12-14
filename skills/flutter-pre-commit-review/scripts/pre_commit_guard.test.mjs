@@ -558,3 +558,36 @@ test('Default branch mode auto-detects base branch (e.g. dev/2.0.0) and scans co
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('FLR-ARCH-04 excludes test/ lines, skips commit-size warnings in path mode, and respects FLR_MAX_DIFF_LINES', () => {
+  const dir = initTempGitRepo();
+  const prevMax = process.env.FLR_MAX_DIFF_LINES;
+  try {
+    // 900 lines in test/ should NOT trigger FLR-ARCH-04 >800 lines
+    const bigTest = path.join(dir, 'test/big_test.dart');
+    fs.mkdirSync(path.dirname(bigTest), { recursive: true });
+    fs.writeFileSync(bigTest, Array.from({ length: 900 }, (_, i) => `final t${i} = ${i};`).join('\n') + '\n');
+    const testOnlyReport = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: false });
+    assert.equal(testOnlyReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04'), false);
+
+    // 850 lines in lib/ triggers FLR-ARCH-04 in uncommitted mode, NOT in path mode, and respects FLR_MAX_DIFF_LINES
+    const bigLib = path.join(dir, 'lib/big_service.dart');
+    fs.mkdirSync(path.dirname(bigLib), { recursive: true });
+    fs.writeFileSync(bigLib, Array.from({ length: 850 }, (_, i) => `final v${i} = ${i};`).join('\n') + '\n');
+
+    const pathReport = runPreCommitGuard({ cwd: dir, mode: 'path', targetPath: 'lib/big_service.dart', runRepoChecks: false });
+    assert.equal(pathReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04'), false);
+
+    delete process.env.FLR_MAX_DIFF_LINES;
+    const defaultDiffReport = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: false });
+    assert.ok(defaultDiffReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04' && f.message.includes('800')));
+
+    process.env.FLR_MAX_DIFF_LINES = '1000';
+    const raisedLimitReport = runPreCommitGuard({ cwd: dir, mode: 'uncommitted', runRepoChecks: false });
+    assert.equal(raisedLimitReport.findings.some((f) => f.ruleId === 'FLR-ARCH-04'), false);
+  } finally {
+    if (prevMax === undefined) delete process.env.FLR_MAX_DIFF_LINES;
+    else process.env.FLR_MAX_DIFF_LINES = prevMax;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

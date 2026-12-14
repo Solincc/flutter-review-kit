@@ -1176,13 +1176,14 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
 
   for (const entry of parsedFiles) {
     const n = entry.filePath.replaceAll('\\', '/');
-    if (n.startsWith('test/') || n.startsWith('integration_test/') || n.endsWith('_test.dart')) hasTestChanges = true;
+    const isTestFile = n.startsWith('test/') || n.startsWith('integration_test/') || n.endsWith('_test.dart');
+    if (isTestFile) hasTestChanges = true;
 
     if (!isGeneratedPath(n)) {
       nonGeneratedAddedLines += entry.addedLines.size;
       if (!isNonLogicDocPath(n)) {
         hasLogicChanges = true;
-        logicAddedLines += entry.addedLines.size;
+        if (!isTestFile) logicAddedLines += entry.addedLines.size;
         if (!n.startsWith('assets/') && HIGH_RISK_L3_PATTERNS.some((re) => re.test(n))) l3Hits.push(n);
       }
       for (const r of DOMAIN_PATH_RULES) {
@@ -1210,7 +1211,10 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     }
   }
 
-  if (coreLogicAddedLines >= 15 && !hasTestChanges) {
+  const parsedMaxLines = Number(process.env.FLR_MAX_DIFF_LINES);
+  const maxDiffLines = Number.isFinite(parsedMaxLines) && parsedMaxLines > 0 ? parsedMaxLines : 800;
+
+  if (effectiveMode !== 'path' && coreLogicAddedLines >= 15 && !hasTestChanges) {
     findings.push({
       severity: 'P1',
       ruleId: 'FLR-ARCH-04',
@@ -1221,14 +1225,14 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     });
   }
 
-  if (logicAddedLines > 800) {
+  if (effectiveMode !== 'path' && logicAddedLines > maxDiffLines) {
     findings.push({
       severity: 'P1',
       ruleId: 'FLR-ARCH-04',
       file: '(diff-summary)',
       line: 1,
-      message: `本次非生成源码净增 ${logicAddedLines} 行（超过 800 行阈值），极易引发漏审。`,
-      suggestion: '建议拆分为更小的原子提交（先重构/底座，后业务功能）。',
+      message: `本次非生成业务源码净增 ${logicAddedLines} 行（不含 test/，超过 ${maxDiffLines} 行阈值），极易引发漏审。`,
+      suggestion: '建议拆分为更小的原子提交（先重构/底座，后业务功能）；团队可通过环境变量 FLR_MAX_DIFF_LINES 调整阈值。',
     });
   }
 

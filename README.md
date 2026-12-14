@@ -112,7 +112,7 @@ cd ~/flutter-review-kit && git pull && ./install.sh  # 更新后重跑安装脚�
 | **架构与测试** | `FLR-ARCH-01` | **P0** | 联动执行本机项目外挂门禁脚本 `~/.config/flr-projects/<主仓目录名>/extra_checks.sh`（非零退出即阻断） |
 | | `FLR-ARCH-02` | **P1** | Presentation / Domain 层直接透传 `Map<String, dynamic>` / `Object?` |
 | | `FLR-ARCH-03` | **P1** | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double` 强转（线上易崩溃） |
-| | `FLR-ARCH-04` | **P1** | 修改核心逻辑 `≥ 15` 行却 `0` 测试变更，或单次非生成改动超 `800` 行 |
+| | `FLR-ARCH-04` | **P1** | 修改核心逻辑 `≥ 15` 行却 `0` 测试变更，或单次非生成业务改动（不含 `test/`）超 `800` 行（可用 `FLR_MAX_DIFF_LINES` 调整，路径扫描模式不误报） |
 | **跨平台与原生** | `FLR-PLAT-01` | **P0/P1** | `AndroidManifest.xml` 明文流量/缺 `exported`、`Info.plist` 禁用 ATS、Web 项目裸导 `dart:io` 或未守卫 `kIsWeb` 调 `Platform.is*` |
 | | `FLR-PLAT-02` | **P0** | Presentation UI 层直接构造/调用 `MethodChannel`/`EventChannel`（绕过防腐层） |
 | **防补丁与内存** | `FLR-PATCH-01` | **P1** | 在 `build()` 内新建控制器，或 `Timer`/`Stream`/Observer/Controller 缺配对释放 |
