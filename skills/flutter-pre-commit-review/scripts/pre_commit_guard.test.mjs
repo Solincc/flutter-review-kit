@@ -638,6 +638,68 @@ class PayInput extends StatelessWidget {
     addedLines: makeAddedMap(denyCode),
   });
   assert.equal(denyFindings.filter((f) => f.ruleId === 'FLR-INPUT-01').length, 1);
+
+  const safeGroupedFormatterCode = `
+class SafeAmountFormatter extends TextInputFormatter {
+  static final RegExp _grouped = RegExp(r'^\\d{1,3}(?:,\\d{3})+(?:\\.\\d{0,2})?\$');
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    final text = newValue.text;
+    if (text.contains(RegExp(r'\\s'))) return oldValue;
+    if (_grouped.hasMatch(text)) {
+      final plain = text.replaceAll(',', '');
+      return TextEditingValue(text: plain);
+    }
+    return newValue;
+  }
+}
+`;
+  const safeFmtFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/safe_amount_formatter.dart',
+    fullText: safeGroupedFormatterCode,
+    addedLines: makeAddedMap(safeGroupedFormatterCode),
+  });
+  assert.equal(safeFmtFindings.filter((f) => f.ruleId === 'FLR-INPUT-01').length, 0);
+});
+
+test('FLR-ASYNC-03 recognizes same-file mounted helper guards and still flags helpers missing mounted', () => {
+  const safeController = `
+class DepositController extends Notifier<int> {
+  int _gen = 0;
+  Future<void> refresh() async {
+    final gen = ++_gen;
+    final v = await fetchValue();
+    if (!_isCurrent(gen)) return;
+    state = v;
+  }
+  bool _isCurrent(int gen) =>
+      ref.mounted && _gen == gen;
+}
+`;
+  const safeFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/deposit_controller.dart',
+    fullText: safeController,
+    addedLines: makeAddedMap(safeController),
+  });
+  assert.equal(safeFindings.filter((f) => f.ruleId === 'FLR-ASYNC-03').length, 0);
+
+  const unsafeController = `
+class DepositController extends Notifier<int> {
+  int _gen = 0;
+  Future<void> refresh() async {
+    final gen = ++_gen;
+    final v = await fetchValue();
+    if (!_isCurrent(gen)) return;
+    state = v;
+  }
+  bool _isCurrent(int gen) => _gen == gen;
+}
+`;
+  const unsafeFindings = analyzeFileChanges({
+    filePath: 'lib/src/features/pay/presentation/deposit_controller.dart',
+    fullText: unsafeController,
+    addedLines: makeAddedMap(unsafeController),
+  });
+  assert.equal(unsafeFindings.filter((f) => f.ruleId === 'FLR-ASYNC-03').length, 1);
 });
 
 test('FLR-MERGE-01 detects merge conflicts against base branch via git merge-tree and buildReviewBundles groups files', () => {

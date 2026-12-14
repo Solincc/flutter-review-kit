@@ -201,6 +201,34 @@ function collectAsyncBlockFindings({ filePath, fullText, lines, addedLines }) {
 
   const reportedRiv = new Set();
 
+  // Collect same-file bool helper methods/getters whose body checks mounted / ref.mounted / context.mounted
+  const mountedHelperNames = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const cleanLine = stripStringsAndComments(lines[i]);
+    const helperMatch = /\bbool\s+(?:get\s+)?([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*(=>|\{)/.exec(cleanLine);
+    if (!helperMatch) continue;
+    const helperName = helperMatch[1];
+    let bodyText = '';
+    if (helperMatch[2] === '=>') {
+      for (let j = i; j < Math.min(lines.length, i + 6); j += 1) {
+        const seg = stripStringsAndComments(lines[j]);
+        bodyText += `${seg}\n`;
+        if (seg.includes(';')) break;
+      }
+    } else {
+      const openCol = cleanLine.indexOf('{', helperMatch.index);
+      const endIdx = openCol >= 0 ? findBlockEnd(lines, i, openCol) : i;
+      bodyText = lines.slice(i, endIdx + 1).map(stripStringsAndComments).join('\n');
+    }
+    if (/\b(?:ref\.mounted|context\.mounted|!\s*mounted|\bmounted\b)\b/.test(bodyText)) {
+      mountedHelperNames.add(helperName);
+    }
+  }
+  const mountedHelperRe =
+    mountedHelperNames.size > 0
+      ? new RegExp(`\\b(?:${[...mountedHelperNames].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`)
+      : null;
+
   walkMatchedBlocks(lines, addedLines, /\basync\s*\{/, ({ startIdx, endIdx }) => {
     const blockText = lines.slice(Math.max(0, startIdx - 1), endIdx + 1).map(stripStringsAndComments).join('\n');
     const hasNavGuard = navGuardRe.test(blockText);
@@ -263,7 +291,10 @@ function collectAsyncBlockFindings({ filePath, fullText, lines, addedLines }) {
         if (delta === 0) continue;
       }
 
-      if (/\b(?:ref\.mounted|context\.mounted|!\s*mounted|\bmounted\b)\b/.test(clean)) {
+      if (
+        /\b(?:ref\.mounted|context\.mounted|!\s*mounted|\bmounted\b)\b/.test(clean) ||
+        (mountedHelperRe && mountedHelperRe.test(clean))
+      ) {
         mountedGuarded = true;
       }
 
@@ -898,12 +929,19 @@ export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarge
     }
 
     // FLR-INPUT-01 [P1]: TextInputFormatter / FilteringTextInputFormatter.deny blindly stripping separators/whitespace/newlines
+    const hasStrictThousandsRegex = /,\s*\\d\{3\}/.test(fullText);
     for (const [ln, raw] of addedLines.entries()) {
+      if (hasInlineSuppression(lines, ln - 1, 'FLR-INPUT-01')) continue;
       const clean = raw.replace(/\/\/.*$/, '');
       const blindDeny = /\bFilteringTextInputFormatter\s*\.\s*deny\s*\(\s*(?:RegExp\s*\([^)]*(?:\\s|,|，|\\n|\\r)[^)]*\)|['"][,，\s\r\n]+['"])\s*\)/.test(clean);
       const blindReplace = /\b(?:TextInputFormatter|formatEditUpdate)\b/.test(fullText) &&
         /\.replaceAll\s*\(\s*(?:RegExp\s*\([^)]*(?:\\s|,|，|\\n|\\r)[^)]*\)|['"][,，\s\r\n]+['"])\s*,\s*['"]['"]\s*\)/.test(clean);
       if (blindDeny || blindReplace) {
+        // Exempt comma-only stripping inside an explicit thousands-grouping regex guard (e.g. `if (_grouped.hasMatch(text)) { text.replaceAll(',', '') }`).
+        const commaOnlyReplace = !blindDeny && /\.replaceAll\s*\(\s*['"][,，]+['"]\s*,\s*['"]['"]\s*\)/.test(clean);
+        const nearAbove = lines.slice(Math.max(0, ln - 4), ln - 1).map(stripStringsAndComments).join('\n');
+        const guardedByThousandsCheck = commaOnlyReplace && hasStrictThousandsRegex && /\bif\s*\([^)]*\.hasMatch\s*\(/.test(nearAbove);
+        if (guardedByThousandsCheck) continue;
         findings.push({
           severity: 'P1',
           ruleId: 'FLR-INPUT-01',
