@@ -38,20 +38,24 @@ cd $HOME\flutter-review-kit
 
 > 安装过程**不会修改你的任何业务项目**，只是把工具链接到本机 AI 助手（Antigravity / Codex / Claude Code）和终端命令 `flr-review`。
 
-### 第 2 步：随时开审（4 个极简场景，无需记复杂参数）
+### 第 2 步：随时开审（6 个极简场景，无需记复杂参数）
 
 - **方式 A（推荐）：在 AI 助手里跑完整两道检查**（新开干净对话效果最好）：
-  - **Claude Code**：输入 `/flutter-review`
+  - **Claude Code**：输入 `/flutter-review`（可追加 `--base origin/main` 或路径）
   - **Codex / Antigravity**：直接说一句大白话即可：
     - 审当前没提交的代码：`执行 flutter-pre-commit-review`
+    - 审当前分支所有已提交但未 PR 的代码：`用 flutter-pre-commit-review 审一下相对 origin/main 的所有提交`
     - 审某个已合并的 PR 或提交：`用 flutter-pre-commit-review 审一下 a1b2c3d`
     - 审某个指定模块或文件：`用 flutter-pre-commit-review 审一下 lib/features/live`
+    - 审整个项目的全部代码：`用 flutter-pre-commit-review 审一下 lib`（全量体检建议先跑脚本定位模块再分块深审）
 - **方式 B：在终端 1 秒快速体检**（只跑第一道确定性脚本）：
   ```bash
-  flr-review                   # 1. 提交前：扫描当前全部未提交改动（含新建文件）
-  flr-review --staged          # 2. 暂存区：只扫描已经 git add 的改动
-  flr-review a1b2c3d           # 3. 查历史：自动识别普通提交或合并 PR，回放该次改动
-  flr-review lib/features/live # 4. 查模块：直接扫描指定目录或单个文件现状
+  flr-review                    # 1. 提交前：扫描当前全部未提交改动（含新建文件）
+  flr-review --staged           # 2. 暂存区：只扫描已经 git add 的改动
+  flr-review --base origin/main # 3. 发 PR 前：扫描当前分支相对基线分支的所有已提交改动
+  flr-review a1b2c3d            # 4. 查历史：自动识别普通提交或合并 PR，回放该次改动
+  flr-review lib/features/live  # 5. 查模块：直接扫描指定目录或单个文件现状
+  flr-review lib                # 6. 查全仓：全量扫描 lib/（或 flr-review . 扫描全仓 Dart 代码）
   ```
 
 > 若终端提示找不到 `flr-review`，把 `export PATH="$HOME/.local/bin:$PATH"` 加到 `~/.zshrc` 或 `~/.bashrc` 即可。

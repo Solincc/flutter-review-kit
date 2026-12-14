@@ -982,11 +982,16 @@ function runOptionalRepoChecks(cwd) {
   return findings;
 }
 
+const WALK_SKIP_DIRS = new Set(['.git', '.dart_tool', 'build', '.fvm', 'node_modules', 'Pods', 'third_party', '.symlinks', '.worktrees']);
+
 function walkDartFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkDartFiles(p, out);
-    else if (entry.name.endsWith('.dart')) out.push(p);
+    if (entry.isDirectory()) {
+      if (WALK_SKIP_DIRS.has(entry.name)) continue;
+      walkDartFiles(path.join(dir, entry.name), out);
+    } else if (entry.name.endsWith('.dart')) {
+      out.push(path.join(dir, entry.name));
+    }
   }
   return out;
 }
