@@ -102,7 +102,7 @@ cd ~/flutter-review-kit && git pull   # 软链设计，拉取即刻生效
 | | `FLR-ASYNC-03` | **P1** | `async` 方法 `await` 后直接访问 `ref`/`state`/`Navigator`（引导先查生命周期根因） |
 | | `FLR-ASYNC-04` | **P1** | `async` 方法 `await` 后直接跳路由且无防重状态（弱网连点重复入栈） |
 | | `FLR-ASYNC-05` | **P1** | 单个初始化方法内一口气并发/连续发起 `≥ 5` 个接口（请求风暴预警） |
-| **架构与测试** | `FLR-ARCH-01` | **P0** | 联动执行目标仓库远端读取门禁（`tool/check_component_remote_reads.sh`）及本机外挂脚本 `extra_checks.sh`（非零退出即阻断） |
+| **架构与测试** | `FLR-ARCH-01` | **P0** | 联动执行本机项目外挂门禁脚本 `~/.config/flr-projects/<主仓目录名>/extra_checks.sh`（非零退出即阻断） |
 | | `FLR-ARCH-02` | **P1** | Presentation / Domain 层直接透传 `Map<String, dynamic>` / `Object?` |
 | | `FLR-ARCH-03` | **P1** | 对 `Map/JSON` 字段直接写 `['x'] as int` / `as double` 强转（线上易崩溃） |
 | | `FLR-ARCH-04` | **P1** | 修改核心逻辑 `≥ 15` 行却 `0` 测试变更，或单次非生成改动超 `800` 行 |

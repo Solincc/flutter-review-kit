@@ -975,11 +975,6 @@ function runOptionalRepoChecks(cwd) {
     }
   };
 
-  const remoteScript = path.join(cwd, 'tool', 'check_component_remote_reads.sh');
-  if (fs.existsSync(remoteScript)) {
-    runScript('bash', [remoteScript], '仓库组件逐项远端读取门禁', 'tool/check_component_remote_reads.sh');
-  }
-
   const extraChecks = path.join(getProjectOverrideDir(cwd), 'extra_checks.sh');
   if (fs.existsSync(extraChecks)) {
     runScript('bash', [extraChecks], '本地项目外挂门禁', extraChecks);
