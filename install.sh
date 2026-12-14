@@ -3,8 +3,10 @@ set -euo pipefail
 
 KIT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 SKILL_NAME="flutter-pre-commit-review"
+ALIAS_SKILL_NAME="flr"
 OLD_SKILL_NAME="flutter-pre-push-review"
 SKILL_SRC="$KIT_ROOT/skills/$SKILL_NAME"
+ALIAS_SKILL_SRC="$KIT_ROOT/skills/$ALIAS_SKILL_NAME"
 BIN_DIR="$HOME/.local/bin"
 BIN_LINK="$BIN_DIR/flr-review"
 
@@ -54,7 +56,19 @@ link_path "$SKILL_SRC" "$HOME/.agents/skills/$SKILL_NAME"
 link_path "$HOME/.agents/skills/$SKILL_NAME" "$HOME/.codex/skills/$SKILL_NAME"
 link_path "$HOME/.agents/skills/$SKILL_NAME" "$HOME/.claude/skills/$SKILL_NAME"
 
-# Claude Code 个人斜杠命令 /flutter-review 与 3 字母短命令 /flr
+if [[ -d "$ALIAS_SKILL_SRC" ]]; then
+  link_path "$ALIAS_SKILL_SRC" "$HOME/.agents/skills/$ALIAS_SKILL_NAME"
+  link_path "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.codex/skills/$ALIAS_SKILL_NAME"
+  link_path "$HOME/.agents/skills/$ALIAS_SKILL_NAME" "$HOME/.claude/skills/$ALIAS_SKILL_NAME"
+fi
+
+# 清理旧版已废弃的 Antigravity global_workflows/flr.md（现由 skills/flr 原生提供 /flr）
+if [[ -f "$HOME/.gemini/antigravity/global_workflows/flr.md" ]]; then
+  rm "$HOME/.gemini/antigravity/global_workflows/flr.md"
+  echo "   cleaned deprecated workflow: $HOME/.gemini/antigravity/global_workflows/flr.md"
+fi
+
+# Claude Code 个人斜杠命令 /flutter-review 与 /flr
 mkdir -p "$HOME/.claude/commands"
 cat > "$HOME/.claude/commands/flutter-review.md" <<'EOF'
 ---
@@ -62,15 +76,10 @@ description: Run Flutter pre-commit code review (P0/P1 only) before git commit.
 ---
 
 Load and strictly follow `$HOME/.agents/skills/flutter-pre-commit-review/SKILL.md`.
-Run `node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json` first (pass through `--staged`, `--base <ref>`, commit SHA, or path if requested by the user), verify every suspected P0/P1 finding against full file context, group repeated issues by defect class, and report "No P0/P1 findings — ready to git commit." when clean.
+Run `node "$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json` first (pass through `--uncommitted`, `--staged`, `--base <ref>`, commit SHA, or path if requested by the user), verify every suspected P0/P1 finding against full file context, group repeated issues by defect class, and report "No P0/P1 findings — ready to git commit." when clean.
 EOF
 cp "$HOME/.claude/commands/flutter-review.md" "$HOME/.claude/commands/flr.md"
 echo "   command: $HOME/.claude/commands/flutter-review.md (+ /flr)"
-
-# Antigravity 全局短工作流 /flr（支持输入 /fl 自动补全）
-mkdir -p "$HOME/.gemini/antigravity/global_workflows"
-cp "$HOME/.claude/commands/flr.md" "$HOME/.gemini/antigravity/global_workflows/flr.md"
-echo "   workflow: $HOME/.gemini/antigravity/global_workflows/flr.md (/flr)"
 
 echo "==> 安装终端提交前预检指令 flr-review"
 link_path "$HOME/.agents/skills/$SKILL_NAME/scripts/pre_commit_guard.mjs" "$BIN_LINK"

@@ -1,7 +1,9 @@
 ﻿$ErrorActionPreference = "Stop"
 $KitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SkillName = "flutter-pre-commit-review"
+$AliasSkillName = "flr"
 $SkillSrc = Join-Path $KitRoot "skills\$SkillName"
+$AliasSkillSrc = Join-Path $KitRoot "skills\$AliasSkillName"
 
 Write-Host "==> 检查 Node.js 环境"
 $NodeVersion = (& node -v)
@@ -33,6 +35,13 @@ Link-Directory $SkillSrc $CanonicalDst
 Link-Directory $CanonicalDst (Join-Path $HOME ".codex\skills\$SkillName")
 Link-Directory $CanonicalDst (Join-Path $HOME ".claude\skills\$SkillName")
 
+if (Test-Path $AliasSkillSrc) {
+  $AliasCanonicalDst = Join-Path $HOME ".agents\skills\$AliasSkillName"
+  Link-Directory $AliasSkillSrc $AliasCanonicalDst
+  Link-Directory $AliasCanonicalDst (Join-Path $HOME ".codex\skills\$AliasSkillName")
+  Link-Directory $AliasCanonicalDst (Join-Path $HOME ".claude\skills\$AliasSkillName")
+}
+
 $ClaudeCmdDir = Join-Path $HOME ".claude\commands"
 if (-not (Test-Path $ClaudeCmdDir)) { New-Item -ItemType Directory -Path $ClaudeCmdDir -Force | Out-Null }
 $CmdBody = @"
@@ -41,14 +50,10 @@ description: Run Flutter pre-commit code review (P0/P1 only) before git commit.
 ---
 
 Load and strictly follow `\$HOME/.agents/skills/flutter-pre-commit-review/SKILL.md`.
-Run `node "\$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json` first (pass through `--staged`, `--base <ref>`, commit SHA, or path if requested by the user), verify every suspected P0/P1 finding against full file context, group repeated issues by defect class, and report "No P0/P1 findings — ready to git commit." when clean.
+Run `node "\$HOME/.agents/skills/flutter-pre-commit-review/scripts/pre_commit_guard.mjs" --json` first (pass through `--uncommitted`, `--staged`, `--base <ref>`, commit SHA, or path if requested by the user), verify every suspected P0/P1 finding against full file context, group repeated issues by defect class, and report "No P0/P1 findings — ready to git commit." when clean.
 "@
 $CmdBody | Set-Content -Path (Join-Path $ClaudeCmdDir "flutter-review.md") -Encoding UTF8
 $CmdBody | Set-Content -Path (Join-Path $ClaudeCmdDir "flr.md") -Encoding UTF8
-
-$AgyWorkflowDir = Join-Path $HOME ".gemini\antigravity\global_workflows"
-if (-not (Test-Path $AgyWorkflowDir)) { New-Item -ItemType Directory -Path $AgyWorkflowDir -Force | Out-Null }
-$CmdBody | Set-Content -Path (Join-Path $AgyWorkflowDir "flr.md") -Encoding UTF8
 
 # 提供 Windows 本地 cmd 包装器 ~/.local/bin/flr-review.cmd
 $BinDir = Join-Path $HOME ".local\bin"

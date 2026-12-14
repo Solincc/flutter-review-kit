@@ -40,10 +40,10 @@ cd $HOME\flutter-review-kit
 
 ### 第 2 步：随时开审（6 个极简场景，无需记复杂参数）
 
-- **方式 A（推荐）：在 AI 助手里跑完整两道检查**（新开干净对话效果最好，**无需手敲长名字，均支持补全**）：
+- **方式 A（推荐）：在 AI 助手里跑完整两道检查**（新开干净对话效果最好，**内置 `flr` 短别名 Skill，无需手敲长名字**）：
+  - **Antigravity**：敲 `/fl` 回车选 **`/flr`**（或 `/flutter-pre-commit-review`），也可直接说「做一下提交前审查」（重新安装后新开会话生效）
   - **Claude Code**：敲 `/fl` 回车选 **`/flr`**（或 `/flutter-review`），后面可直接跟参数（如 `/flr --base origin/main`、`/flr a1b2c3d`）
-  - **Codex**：敲 `$fl` 回车选 **`$flutter-pre-commit-review`**（Codex 原生 `$` Skill 补全），再补充范围即可
-  - **Antigravity**：敲 `/fl` 回车选 **`/flr`**（或直接说「做一下提交前审查」）
+  - **Codex**：敲 `$fl` 回车选 **`$flr`**（或 `$flutter-pre-commit-review`，Codex 原生 `$` Skill 补全）
   - 常用一句话示例：
     - 默认直接审当前分支（自动识别所基于的分支如 `dev/2.0.0` / `origin/main`，一并审所有已提交未 PR + 未提交改动）：`/flr`（或 `$flutter-pre-commit-review`）
     - 只审未提交改动 / 暂存区：`/flr --uncommitted` 或 `/flr --staged`

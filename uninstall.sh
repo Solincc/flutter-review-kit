@@ -5,6 +5,9 @@ for link in \
   "$HOME/.agents/skills/flutter-pre-commit-review" \
   "$HOME/.codex/skills/flutter-pre-commit-review" \
   "$HOME/.claude/skills/flutter-pre-commit-review" \
+  "$HOME/.agents/skills/flr" \
+  "$HOME/.codex/skills/flr" \
+  "$HOME/.claude/skills/flr" \
   "$HOME/.agents/skills/flutter-pre-push-review" \
   "$HOME/.codex/skills/flutter-pre-push-review" \
   "$HOME/.claude/skills/flutter-pre-push-review" \
