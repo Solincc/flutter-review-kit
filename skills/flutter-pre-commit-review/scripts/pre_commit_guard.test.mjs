@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, collapseRepeatedFindings, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, collapseRepeatedFindings, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -480,4 +480,39 @@ test('resolveCommitTarget identifies merge commits and exposes both parents for 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('formatHumanReport groups P0 blocking must-fix items before P1 suggested fixes and prints concise verdict', () => {
+  const mixedText = formatHumanReport({
+    mode: 'uncommitted',
+    riskTier: 'L2',
+    changedFileCount: 2,
+    nonGeneratedAddedLines: 20,
+    triggeredDomains: ['ASYNC'],
+    projectOverrides: [],
+    l3Hits: [],
+    summary: { p0: 1, p1: 1 },
+    findings: [
+      { severity: 'P1', ruleId: 'FLR-ASYNC-04', file: 'lib/a.dart', line: 10, message: 'p1 msg', suggestion: 'p1 sug' },
+      { severity: 'P0', ruleId: 'FLR-SEC-01', file: 'lib/b.dart', line: 20, message: 'p0 msg', suggestion: 'p0 sug' },
+    ],
+  });
+  assert.ok(mixedText.includes('存在 1 项阻塞必须修复，1 项建议修复'));
+  const p0Idx = mixedText.indexOf('🔴 阻塞必须修复');
+  const p1Idx = mixedText.indexOf('🟡 建议修复');
+  assert.ok(p0Idx > 0 && p1Idx > p0Idx);
+  assert.ok(mixedText.indexOf('FLR-SEC-01') < mixedText.indexOf('FLR-ASYNC-04'));
+
+  const cleanText = formatHumanReport({
+    mode: 'uncommitted',
+    riskTier: 'L1',
+    changedFileCount: 1,
+    nonGeneratedAddedLines: 5,
+    triggeredDomains: [],
+    projectOverrides: [],
+    l3Hits: [],
+    summary: { p0: 0, p1: 0 },
+    findings: [],
+  });
+  assert.ok(cleanText.includes('✅ 无阻塞与建议修复项'));
 });

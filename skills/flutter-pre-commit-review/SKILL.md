@@ -44,6 +44,9 @@ Pass `--staged` for staged-only, a `<commit-sha>` / `<path>` if the user wants t
 
 ## Step 3: Output Format
 
-- First line: `[P0: N | P1: M]` (Risk: `L1/L2/L3`).
-- If `N == 0 && M == 0`: output `No P0/P1 findings — ready to git commit.` (no nitpicks).
-- Otherwise list per bug class: `[P0|P1][RuleID] file:line` + **Failure path** + **Root-cause minimal fix**. Label untouched debt `[Pre-existing]`.
+- First line: `[P0: N | P1: M]` (Risk: `L1/L2/L3`) + brief verdict (`阻塞必须修复: N | 建议修复: M`).
+- If `N == 0 && M == 0`: output `No P0/P1 findings — ready to git commit.` (strictly NO P2/style nitpicks).
+- Otherwise split into two concise sections (omit empty section):
+  - `### 🔴 阻塞必须修复（P0）` — must fix before `git commit`.
+  - `### 🟡 建议修复（P1）` — high-risk defects recommended to fix/confirm before PR (never P2 nitpicks).
+- Under each section, list per bug class: `[RuleID] file:line` + **Failure path** + **Root-cause minimal fix**. Label untouched debt `[Pre-existing]`.

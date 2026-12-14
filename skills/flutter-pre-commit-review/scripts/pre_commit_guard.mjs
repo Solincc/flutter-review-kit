@@ -1222,32 +1222,50 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-function printHumanReport(report) {
+export function formatHumanReport(report) {
   if (report.changedFileCount === 0) {
-    console.log('[FLR Pre-Commit] 当前没有待审查的变更。');
-    return;
+    return '[FLR Pre-Commit] 当前没有待审查的变更。';
   }
-  console.log(`[FLR Pre-Commit] 模式: ${report.mode} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`);
-  console.log(`[P0: ${report.summary.p0} | P1: ${report.summary.p1}]`);
-  if (report.triggeredDomains.length > 0) console.log(`命中审查域: ${report.triggeredDomains.join(', ')}`);
-  if (report.projectOverrides.length > 0) console.log(`本机专属规则: ${report.projectOverrides.join(', ')}`);
+  const lines = [];
+  const { p0, p1 } = report.summary;
+  lines.push(`[FLR Pre-Commit] 模式: ${report.mode} | 风险: ${report.riskTier} | 文件: ${report.changedFileCount} | 非生成新增行: ${report.nonGeneratedAddedLines}`);
+  const verdict = p0 > 0
+    ? `❌ 存在 ${p0} 项阻塞必须修复${p1 > 0 ? `，${p1} 项建议修复` : ''}`
+    : p1 > 0
+      ? `⚠️ 无阻塞项，存在 ${p1} 项建议修复`
+      : '✅ 无阻塞与建议修复项（Layer 1 通过）';
+  lines.push(`[P0: ${p0} | P1: ${p1}] 结论：${verdict}`);
+  if (report.triggeredDomains.length > 0) lines.push(`命中审查域: ${report.triggeredDomains.join(', ')}`);
+  if (report.projectOverrides.length > 0) lines.push(`本机专属规则: ${report.projectOverrides.join(', ')}`);
   if (report.mergeCommitInfo) {
-    const [p1, p2] = report.mergeCommitInfo.parents;
+    const [m1, m2] = report.mergeCommitInfo.parents;
     const shortM = report.mergeCommitInfo.mergeCommit.slice(0, 7);
-    console.log(`ℹ️  合并提交提示：当前对比 parent1..parent2 (${p1.slice(0, 7)}..${p2.slice(0, 7)})；若为将主干合入功能分支，可用：flr-review --base ${p2.slice(0, 7)} --head ${shortM}`);
+    lines.push(`ℹ️  合并提交提示：当前对比 parent1..parent2 (${m1.slice(0, 7)}..${m2.slice(0, 7)})；若为将主干合入功能分支，可用：flr-review --base ${m2.slice(0, 7)} --head ${shortM}`);
   }
-  if (report.mode === 'range' && report.repoChecksExecuted) console.log('ℹ️  提示：--with-repo-checks 校验的是当前工作区磁盘现状，而非历史提交快照。');
-  if (report.l3Hits.length > 0) console.log(`⚠️  触达 L3 高危路径: ${report.l3Hits.slice(0, 6).join(', ')}`);
+  if (report.mode === 'range' && report.repoChecksExecuted) lines.push('ℹ️  提示：--with-repo-checks 校验的是当前工作区磁盘现状，而非历史提交快照。');
+  if (report.l3Hits.length > 0) lines.push(`⚠️  触达 L3 高危路径: ${report.l3Hits.slice(0, 6).join(', ')}`);
   if (report.findings.length === 0) {
-    console.log('✅ Layer 1 确定性检查通过（No P0/P1 findings）。');
-    return;
+    return lines.join('\n');
   }
-  console.log('');
-  for (const f of report.findings) {
-    console.log(`[${f.severity}][${f.ruleId}] ${f.file}:${f.line}`);
-    console.log(`  问题：${f.message}`);
-    console.log(`  建议：${f.suggestion}`);
-  }
+
+  const p0Items = report.findings.filter((f) => f.severity === 'P0');
+  const p1Items = report.findings.filter((f) => f.severity !== 'P0');
+  const appendSection = (title, items) => {
+    if (items.length === 0) return;
+    lines.push('', title);
+    for (const f of items) {
+      lines.push(`  - [${f.ruleId}] ${f.file}:${f.line}`);
+      lines.push(`    问题：${f.message}`);
+      lines.push(`    建议：${f.suggestion}`);
+    }
+  };
+  appendSection('🔴 阻塞必须修复（P0，修复前禁止提交）:', p0Items);
+  appendSection('🟡 建议修复（P1，建议本次确认/修复）:', p1Items);
+  return lines.join('\n');
+}
+
+function printHumanReport(report) {
+  console.log(formatHumanReport(report));
 }
 
 const isDirectRun = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
