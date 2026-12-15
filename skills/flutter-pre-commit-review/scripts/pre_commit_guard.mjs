@@ -473,8 +473,9 @@ function collectBuildAndLifecycleFindings({ filePath, lines, addedLines }) {
     }
   }
 
-  // FLR-ASYNC-05: >= 5 API requests fired inside a single initialization method
-  const apiCallRe = /\b\w+\.(?:fetch|get|post|put|delete|load|query|request)\w*\s*\(/gi;
+  // FLR-ASYNC-05: >= 5 remote/repository API requests fired inside a single initialization method
+  const apiCallRe =
+    /\b(?!(?:prefs|preferences|sharedPreferences|box|cache|map|json|headers|params|queryParams|state|data|config|env|getIt|locator|Get)\b)\w+\.(?:fetch|post|put|delete|load|query|request)\w*\s*\(|\b\w*(?:api|repo|repository|service|client|datasource|dataSource|remote)\w*\.get\w*\s*\(/gi;
   walkMatchedBlocks(lines, addedLines, /\b(?:Future<[^>]+>|FutureOr<[^>]+>|void)\s+\w+\s*\([^)]*\)\s*(?:async\s*)?\{/, ({ startIdx, endIdx, match }) => {
     if (hasInlineSuppression(lines, startIdx, 'FLR-ASYNC-05')) return;
     const headerSlice = stripStringsAndComments(lines[startIdx]).slice(match.index + match[0].length);
@@ -723,7 +724,24 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
       }
     }
 
-    // FLR-PATCH-03 [P1]: Symptom-patching smells (Future.delayed side-effect, empty setState, print(), findChildIndexCallback)
+    // FLR-ASYNC-06 [P1]: async callback passed to Iterable.forEach (returned Future is silently discarded)
+    if (
+      isLibFile &&
+      !isDemoFile &&
+      /\.forEach\s*\(\s*(?:\([^)]*\)|[A-Za-z_]\w*)\s+async\b/.test(codeNoStrings) &&
+      !hasInlineSuppression(lines, idx, 'FLR-ASYNC-06')
+    ) {
+      findings.push({
+        severity: 'P1',
+        ruleId: 'FLR-ASYNC-06',
+        file: filePath,
+        line: lineNo,
+        message: '在 Iterable.forEach 中使用 async 回调（forEach 会忽略返回的 Future，外层不会等待且异常易脱轨）。',
+        suggestion: '顺序执行请改为 `for (final item in list) { await ...; }`，并发执行请改为 `await Future.wait(...)`。',
+      });
+    }
+
+    // FLR-PATCH-03 [P1]: Symptom-patching smells (Future.delayed side-effect, print())
     if (isLibFile && !isDemoFile && !hasInlineSuppression(lines, idx, 'FLR-PATCH-03')) {
       if (/\bFuture\.delayed\s*\(/.test(codeNoStrings)) {
         const win = lines.slice(idx, Math.min(lines.length, idx + 4)).map(stripStringsAndComments).join('\n');
@@ -737,15 +755,6 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
             suggestion: '请找出真正的前置就绪事件（Future/Stream 完成、mounted 或状态机转换），勿用硬编码延时掩盖竞态。',
           });
         }
-      } else if (/\bsetState\s*\(\s*\(\s*\)\s*\{\s*\}\s*\)/.test(codeNoStrings)) {
-        findings.push({
-          severity: 'P1',
-          ruleId: 'FLR-PATCH-03',
-          file: filePath,
-          line: lineNo,
-          message: '出现空回调 `setState(() {})`（靠外部可变状态和强刷整棵子树掩盖状态流转问题）。',
-          suggestion: '将变化的数据收敛到不可变 State 或 Riverpod 状态中，由数据驱动局部重建。',
-        });
       } else if (/(?:^|[^\w.])print\s*\(/.test(codeNoStrings)) {
         findings.push({
           severity: 'P1',
@@ -754,15 +763,6 @@ function collectLineRules({ filePath, fullText, lines, addedLines, isDemoFile })
           line: lineNo,
           message: '生产代码中新增原生 print() 调用。',
           suggestion: '改用项目统一日志工具（如 Log.d / Log.e），并注意敏感信息脱敏。',
-        });
-      } else if (/\bfindChildIndexCallback\s*:/.test(codeNoStrings)) {
-        findings.push({
-          severity: 'P1',
-          ruleId: 'FLR-PATCH-03',
-          file: filePath,
-          line: lineNo,
-          message: '新增 findChildIndexCallback 回调（瀑布流/Sliver 中易触发空断言崩溃）。',
-          suggestion: '确认 key 严格唯一且不会返回越界索引，或评估移除该回调。',
         });
       }
     }
@@ -1046,28 +1046,6 @@ export function analyzeFileChanges({ filePath, fullText, addedLines, hasWebTarge
       }
     }
 
-    // FLR-PATCH-04 [P1]: Giant file (>800 lines) stacking new epoch/flag/mounted patches
-    if (lines.length > 800 && addedLines.size >= 15) {
-      let patchCount = 0;
-      let firstLine = 1;
-      for (const [ln, raw] of addedLines.entries()) {
-        const t = stripStringsAndComments(raw);
-        if (/\b_(?:[a-zA-Z0-9_]*(?:Epoch|Generation|InFlight|Disposed|Locked|Pending|Guard))\b/.test(t) || /\bif\s*\(\s*!(?:mounted|ref\.mounted|context\.mounted)\b/.test(t)) {
-          if (patchCount === 0) firstLine = ln;
-          patchCount += 1;
-        }
-      }
-      if (patchCount >= 2) {
-        findings.push({
-          severity: 'P1',
-          ruleId: 'FLR-PATCH-04',
-          file: normalized,
-          line: firstLine,
-          message: `文件已达 ${lines.length} 行，本次又新增 ${patchCount} 处局部 epoch/flag/mounted 防御分支（疑似在巨型状态泥潭里继续打补丁）。`,
-          suggestion: '优先拆分独立状态机或协调器对象收敛生命周期，勿在超 800 行的大文件里持续叠加补丁。',
-        });
-      }
-    }
   }
 
   return collapseRepeatedFindings(findings);
@@ -1335,43 +1313,102 @@ export function buildReviewBundles(parsedFiles, maxBundleFiles = 8) {
   return { reviewBundles, excludedFiles };
 }
 
+function parseMergeTreeConflictFiles(output) {
+  const conflicts = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('CONFLICT')) continue;
+    const mergeIn = /CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.+)$/i.exec(line);
+    if (mergeIn) {
+      conflicts.push(mergeIn[1].trim());
+      continue;
+    }
+    const modDel = /CONFLICT\s*\([^)]*\):\s*(.+?)\s+deleted in\s+/i.exec(line);
+    if (modDel) {
+      conflicts.push(modDel[1].trim());
+      continue;
+    }
+    const genericIn = /CONFLICT\s*\([^)]*\):\s*.*?\bin\s+([^\s]+)$/i.exec(line);
+    if (genericIn) {
+      conflicts.push(genericIn[1].trim());
+    }
+  }
+  return [...new Set(conflicts)];
+}
+
+function isValidGitTreeOid(repoRoot, firstLine) {
+  const oid = String(firstLine || '').trim();
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(oid)) return false;
+  return tryGit(['cat-file', '-e', `${oid}^{tree}`], repoRoot) !== null;
+}
+
 export function checkMergeConflictsDetailed(repoRoot, baseRef, headRef = 'HEAD') {
-  if (!baseRef || !headRef) return { conflicts: [], warning: null };
+  if (!baseRef || !headRef) return { status: 'skipped', conflicts: [], warning: null };
+
+  const baseOid = tryGit(['rev-parse', '--verify', '-q', '--end-of-options', `${baseRef}^{commit}`], repoRoot);
+  const headOid = tryGit(['rev-parse', '--verify', '-q', '--end-of-options', `${headRef}^{commit}`], repoRoot);
+  if (!baseOid || !headOid) {
+    return {
+      status: 'error',
+      conflicts: [],
+      warning: `无法解析合并检查提交引用（base=${baseRef}, head=${headRef}），未能预检合并冲突`,
+    };
+  }
+
   try {
-    execFileSync('git', ['merge-tree', '--write-tree', baseRef, headRef], {
+    const stdout = execFileSync('git', ['merge-tree', '--write-tree', baseOid, headOid], {
       cwd: repoRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { conflicts: [], warning: null };
+    const treeOid = stdout.split(/\r?\n/, 1)[0];
+    if (!isValidGitTreeOid(repoRoot, treeOid)) {
+      return {
+        status: 'error',
+        conflicts: [],
+        warning: `git merge-tree 未返回有效结果树，未能确认与 ${baseRef} 的合并状态`,
+      };
+    }
+    return { status: 'clean', conflicts: [], warning: null };
   } catch (error) {
-    const out = `${String(error.stdout || '')}\n${String(error.stderr || '')}`;
+    const stdout = String(error.stdout || '');
+    const stderr = String(error.stderr || '');
+    const out = `${stdout}\n${stderr}`;
     if (error.status === 1) {
-      const conflicts = [];
-      for (const line of out.split(/\r?\n/)) {
-        const m = /CONFLICT\s*\([^)]*\):\s*Merge conflict in\s+(.+)$/i.exec(line.trim());
-        if (m) conflicts.push(m[1].trim());
+      const treeOid = stdout.split(/\r?\n/, 1)[0];
+      if (isValidGitTreeOid(repoRoot, treeOid)) {
+        const conflicts = parseMergeTreeConflictFiles(out);
+        return { status: 'conflict', conflicts, warning: null };
       }
-      return { conflicts: [...new Set(conflicts)], warning: null };
+      return {
+        status: 'error',
+        conflicts: [],
+        warning: `git merge-tree 返回异常状态（未能生成冲突结果树），未能确认与 ${baseRef} 的合并状态`,
+      };
     }
     // Fallback for Git < 2.38 where `git merge-tree --write-tree` is unavailable (exit 129)
-    const mergeBase = tryGit(['merge-base', baseRef, headRef], repoRoot);
-    if (mergeBase) {
-      const legacyOut = tryGit(['merge-tree', mergeBase, baseRef, headRef], repoRoot);
-      if (legacyOut !== null) {
-        const conflicts = [];
-        let lastFile = null;
-        for (const line of legacyOut.split(/\r?\n/)) {
-          const fileMatch = /^\s+(?:our|their|base)\s+\d+\s+[0-9a-f]+\s+(.+)$/i.exec(line);
-          if (fileMatch) lastFile = fileMatch[1].trim();
-          if (line.startsWith('+<<<<<<<') && lastFile) conflicts.push(lastFile);
+    if (error.status === 129) {
+      const mergeBase = tryGit(['merge-base', baseOid, headOid], repoRoot);
+      if (mergeBase) {
+        const legacyOut = tryGit(['merge-tree', mergeBase, baseOid, headOid], repoRoot);
+        if (legacyOut !== null) {
+          const conflicts = [];
+          let lastFile = null;
+          for (const line of legacyOut.split(/\r?\n/)) {
+            const fileMatch = /^\s+(?:our|their|base)\s+\d+\s+[0-9a-f]+\s+(.+)$/i.exec(line);
+            if (fileMatch) lastFile = fileMatch[1].trim();
+            if (line.startsWith('+<<<<<<<') && lastFile) conflicts.push(lastFile);
+          }
+          const unique = [...new Set(conflicts)];
+          return { status: unique.length > 0 ? 'conflict' : 'clean', conflicts: unique, warning: null };
         }
-        return { conflicts: [...new Set(conflicts)], warning: null };
       }
     }
+    const briefErr = stderr.trim().split(/\r?\n/, 1)[0] || `exit ${error.status ?? 'unknown'}`;
     return {
+      status: 'error',
       conflicts: [],
-      warning: `git merge-tree 不可用（建议升级 Git >= 2.38），未能预检与 ${baseRef} 的合并冲突`,
+      warning: `git merge-tree 检查失败（${briefErr}），未能预检与 ${baseRef} 的合并冲突`,
     };
   }
 }
@@ -1399,12 +1436,18 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
   let effectiveBaseRef = baseRef;
   let parsedFiles = [];
 
+  let deletedFiles = [];
+
   if (mode === 'staged') {
     const args = hasHead ? ['diff', '--cached', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT', '--root'];
     parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
+    if (hasHead) {
+      deletedFiles = (tryGit(['diff', '--cached', '--name-only', '--diff-filter=D'], repoRoot) || '').split(/\r?\n/).filter(Boolean);
+    }
   } else if (mode === 'range') {
     const left = tryGit(['merge-base', baseRef, headRef], repoRoot) || baseRef;
     parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', '-U0', '--diff-filter=ACMRT', left, headRef], repoRoot));
+    deletedFiles = (tryGit(['diff', '--name-only', '--diff-filter=D', left, headRef], repoRoot) || '').split(/\r?\n/).filter(Boolean);
   } else if (mode === 'path') {
     const resolvedRepoRoot = fs.realpathSync(repoRoot);
     const fromCwd = path.resolve(cwd, targetPath);
@@ -1431,10 +1474,14 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
       effectiveBaseRef = detectedBase;
       const left = tryGit(['merge-base', detectedBase, 'HEAD'], repoRoot) || detectedBase;
       parsedFiles = parseUnifiedDiffAddedLines(runGit(['diff', left, '-U0', '--diff-filter=ACMRT'], repoRoot));
+      deletedFiles = (tryGit(['diff', left, '--name-only', '--diff-filter=D'], repoRoot) || '').split(/\r?\n/).filter(Boolean);
     } else {
       effectiveMode = 'uncommitted';
       const args = hasHead ? ['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT'];
       parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
+      if (hasHead) {
+        deletedFiles = (tryGit(['diff', 'HEAD', '--name-only', '--diff-filter=D'], repoRoot) || '').split(/\r?\n/).filter(Boolean);
+      }
     }
     const seen = new Set(parsedFiles.map((f) => f.filePath));
     for (const u of collectUntrackedEntries(repoRoot)) {
@@ -1443,6 +1490,9 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
   } else {
     const args = hasHead ? ['diff', 'HEAD', '-U0', '--diff-filter=ACMRT'] : ['diff', '--cached', '-U0', '--diff-filter=ACMRT'];
     parsedFiles = parseUnifiedDiffAddedLines(runGit(args, repoRoot));
+    if (hasHead) {
+      deletedFiles = (tryGit(['diff', 'HEAD', '--name-only', '--diff-filter=D'], repoRoot) || '').split(/\r?\n/).filter(Boolean);
+    }
     const seen = new Set(parsedFiles.map((f) => f.filePath));
     for (const u of collectUntrackedEntries(repoRoot)) {
       if (!seen.has(u.filePath)) parsedFiles.push(u);
@@ -1529,14 +1579,17 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     ? checkMergeConflictsDetailed(repoRoot, effectiveBaseRef, 'HEAD')
     : effectiveMode === 'range' && effectiveBaseRef && headRef && !mergeCommitInfo
       ? checkMergeConflictsDetailed(repoRoot, effectiveBaseRef, headRef)
-      : { conflicts: [], warning: null };
-  if (mergeCheck.conflicts.length > 0) {
+      : { status: 'skipped', conflicts: [], warning: null };
+  if (mergeCheck.status === 'conflict') {
+    const conflictList = mergeCheck.conflicts;
     findings.push({
       severity: 'P0',
       ruleId: 'FLR-MERGE-01',
-      file: mergeCheck.conflicts[0],
+      file: conflictList[0] || '(merge-conflict)',
       line: 1,
-      message: `与基线 ${effectiveBaseRef} 存在 ${mergeCheck.conflicts.length} 个合并冲突文件：${mergeCheck.conflicts.slice(0, 5).join(', ')}`,
+      message: conflictList.length > 0
+        ? `与基线 ${effectiveBaseRef} 存在 ${conflictList.length} 个合并冲突文件：${conflictList.slice(0, 5).join(', ')}`
+        : `与基线 ${effectiveBaseRef} 存在合并冲突（含修改/删除或树冲突）。`,
       suggestion: `请先合入或 rebase 基线分支 ${effectiveBaseRef} 并解决冲突（含重新生成本地化/代码生成文件）后再提交 PR。`,
     });
   }
@@ -1561,6 +1614,7 @@ export function runPreCommitGuard({ cwd = process.cwd(), mode = 'branch', baseRe
     baseRef: effectiveBaseRef,
     headRef: effectiveHeadRef,
     changedFileCount: changedPaths.length,
+    deletedFiles,
     nonGeneratedAddedLines,
     riskTier,
     l3Hits,

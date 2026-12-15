@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { analyzeFileChanges, buildReviewBundles, checkMergeConflicts, collapseRepeatedFindings, detectBranchBaseRef, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
+import { analyzeFileChanges, buildReviewBundles, checkMergeConflicts, checkMergeConflictsDetailed, collapseRepeatedFindings, detectBranchBaseRef, formatHumanReport, getProjectOverrideDir, parseUnifiedDiffAddedLines, resolveCommitTarget, runPreCommitGuard } from './pre_commit_guard.mjs';
 
 function makeAddedMap(text) {
   const map = new Map();
@@ -133,14 +133,13 @@ class OrderParser {
   assert.ok(ids.has('FLR-ARCH-03'));
 });
 
-test('FLR-PATCH-01..04 [P1] catch resource leaks, empty/debug-only catch, symptom smells, and giant-file patching', () => {
+test('FLR-PATCH-01..03 [P1] catch resource leaks, empty/debug-only catch, and symptom smells without penalizing valid guards', () => {
   const leakAndCatch = `
 class S extends State<StatefulWidget> {
   Timer? _t;
   void init() {
     _t = Timer.periodic(const Duration(seconds: 1), (_) {});
     print('x');
-    setState(() {});
     Future.delayed(const Duration(milliseconds: 200), () { setState(() {}); });
     try { work(); } catch (e) { debugPrint('err'); }
     try { work(); } catch (e) {}
@@ -159,11 +158,22 @@ class S extends State<StatefulWidget> {
   assert.ok(ids.has('FLR-PATCH-02'));
   assert.ok(ids.has('FLR-PATCH-03'));
 
+  // Valid Flutter patterns (empty setState, findChildIndexCallback, and mounted/epoch guards in large files) should NOT auto-fail
+  const validPatterns = `
+class LargeList extends State<StatefulWidget> {
+  void refresh() { setState(() {}); }
+  Widget build(BuildContext context) => ListView.custom(
+    childrenDelegate: SliverChildBuilderDelegate((_, i) => const SizedBox(), findChildIndexCallback: (_) => 0),
+  );
+}
+`;
+  assert.equal(analyzeFileChanges({ filePath: 'lib/list.dart', fullText: validPatterns, addedLines: makeAddedMap(validPatterns) }).filter((f) => f.ruleId === 'FLR-PATCH-03').length, 0);
+
   const padding = Array.from({ length: 805 }, (_, i) => `// line ${i}`).join('\n');
   const addedChunk = ['int _extraEpoch = 0;', 'bool _extraInFlight = false;', ...Array.from({ length: 14 }, (_, i) => `final v${i} = ${i};`)].join('\n');
   const addedMap = new Map();
   addedChunk.split('\n').forEach((line, idx) => addedMap.set(806 + idx, line));
-  assert.equal(analyzeFileChanges({ filePath: 'lib/giant.dart', fullText: `${padding}\n${addedChunk}\n`, addedLines: addedMap }).filter((f) => f.ruleId === 'FLR-PATCH-04').length, 1);
+  assert.equal(analyzeFileChanges({ filePath: 'lib/giant.dart', fullText: `${padding}\n${addedChunk}\n`, addedLines: addedMap }).filter((f) => f.ruleId === 'FLR-PATCH-04').length, 0);
 });
 
 test('collapseRepeatedFindings groups >3 hits of same rule in same file to prevent alert fatigue', () => {
@@ -861,6 +871,81 @@ class Polling {
     assert.equal(report.triggeredDomains.includes('PAY_AUTH'), false);
     assert.equal(report.triggeredDomains.includes('TEST'), false);
     assert.ok(report.findings.some((f) => f.ruleId === 'FLR-PLAT-01'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v4.1 hardening: FLR-MERGE-01 modify/delete & invalid ref, FLR-ASYNC-06 forEach(async), tightened FLR-ASYNC-05, and deletedFiles', () => {
+  // 1. FLR-ASYNC-06 catches Iterable.forEach with async callback, allows for-in await
+  const badForEach = `
+Future<void> saveAll(List<int> items) async {
+  items.forEach((item) async {
+    await save(item);
+  });
+}
+`;
+  assert.equal(
+    analyzeFileChanges({ filePath: 'lib/save.dart', fullText: badForEach, addedLines: makeAddedMap(badForEach) }).filter((f) => f.ruleId === 'FLR-ASYNC-06').length,
+    1,
+  );
+  const goodForIn = `
+Future<void> saveAll(List<int> items) async {
+  for (final item in items) {
+    await save(item);
+  }
+}
+`;
+  assert.equal(
+    analyzeFileChanges({ filePath: 'lib/save.dart', fullText: goodForIn, addedLines: makeAddedMap(goodForIn) }).filter((f) => f.ruleId === 'FLR-ASYNC-06').length,
+    0,
+  );
+
+  // 2. FLR-ASYNC-05 ignores local prefs.getString() calls, still catches remote API storms
+  const localPrefs = `
+Future<void> hydrate(SharedPreferences prefs) async {
+  final a = prefs.getString('a');
+  final b = prefs.getString('b');
+  final c = prefs.getString('c');
+  final d = prefs.getString('d');
+  final e = prefs.getString('e');
+}
+`;
+  assert.equal(
+    analyzeFileChanges({ filePath: 'lib/prefs.dart', fullText: localPrefs, addedLines: makeAddedMap(localPrefs) }).filter((f) => f.ruleId === 'FLR-ASYNC-05').length,
+    0,
+  );
+
+  // 3. FLR-MERGE-01 detects modify/delete conflicts & rejects invalid refs as error (never silent clean) + deletedFiles tracking
+  const dir = initTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(dir, 'shared.txt'), 'v1\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: add shared'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', '-b', 'feat/delete-file'], { cwd: dir, stdio: 'ignore' });
+    fs.rmSync(path.join(dir, 'shared.txt'));
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: delete shared'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', 'main'], { cwd: dir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(dir, 'shared.txt'), 'v2-main\n');
+    execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'main: modify shared'], { cwd: dir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', 'feat/delete-file'], { cwd: dir, stdio: 'ignore' });
+
+    const modDel = checkMergeConflictsDetailed(dir, 'main', 'HEAD');
+    assert.equal(modDel.status, 'conflict');
+    assert.deepEqual(modDel.conflicts, ['shared.txt']);
+
+    const invalidRef = checkMergeConflictsDetailed(dir, 'missing-ref-xyz', 'HEAD');
+    assert.equal(invalidRef.status, 'error');
+    assert.ok(invalidRef.warning && invalidRef.warning.includes('missing-ref-xyz'));
+
+    const report = runPreCommitGuard({ cwd: dir, mode: 'range', baseRef: 'main', headRef: 'HEAD', runRepoChecks: false });
+    assert.ok(report.findings.some((f) => f.ruleId === 'FLR-MERGE-01' && f.severity === 'P0'));
+    assert.deepEqual(report.deletedFiles, ['shared.txt']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
